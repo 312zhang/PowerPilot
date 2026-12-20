@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="840" viewBox="0 0 1040 840" font-family="'Microsoft YaHei UI','Microsoft YaHei','Segoe UI',sans-serif">
+  <defs>
+    <linearGradient id="topglow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1A212F"/><stop offset="1" stop-color="#0E1117"/>
+    </linearGradient>
+    <clipPath id="win"><rect x="0" y="0" width="1040" height="840" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#win)">
+    <rect width="1040" height="840" fill="#0E1117"/>
+    <rect width="1040" height="150" fill="url(#topglow)"/>
+
+    <!-- 标题栏 -->
+    <text x="26" y="38" font-size="23" font-weight="700" fill="#E6ECF5">PowerPilot</text>
+    <text x="158" y="38" font-size="23" font-weight="700" fill="#4C9AFF">性能控制台</text>
+    <text x="28" y="58" font-size="11.5" fill="#7C899D">一键切换电源模式 · 硬件状态实时监控</text>
+    <text x="984" y="30" font-size="14" fill="#7C899D">—</text>
+    <text x="1014" y="30" font-size="13" fill="#7C899D">✕</text>
+
+    <!-- 运行模式 -->
+    <text x="26" y="92" font-size="13" font-weight="700" fill="#C4CEDC">运行模式</text>
+    <text x="250" y="92" font-size="11" fill="#7C899D">点击卡片立即生效</text>
+
+    <!-- 性能模式 -->
+    <rect x="24" y="102" width="312" height="136" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <circle cx="60" cy="146" r="20" fill="#FF7A45" fill-opacity="0.14"/>
+    <text x="60" y="153" font-size="18" font-weight="700" fill="#FF7A45" text-anchor="middle">性</text>
+    <text x="92" y="130" font-size="17" font-weight="700" fill="#C4CEDC">性能模式</text>
+    <text x="92" y="160" font-size="11.5" fill="#7C899D">最小 100%  ·  最大 100%</text>
+    <text x="92" y="180" font-size="11.5" fill="#7C899D">加速激进  ·  散热主动</text>
+    <text x="92" y="208" font-size="10.5" fill="#B9703F">▲ 持续高频，风扇会明显变响</text>
+
+    <!-- 平衡模式（当前使用） -->
+    <rect x="24" y="250" width="312" height="136" rx="14" fill="#1E2B40" stroke="#4C9AFF" stroke-width="1.8"/>
+    <circle cx="60" cy="294" r="20" fill="#4C9AFF" fill-opacity="0.24"/>
+    <text x="60" y="301" font-size="18" font-weight="700" fill="#4C9AFF" text-anchor="middle">平</text>
+    <text x="92" y="278" font-size="17" font-weight="700" fill="#E6ECF5">平衡模式</text>
+    <text x="92" y="308" font-size="11.5" fill="#7C899D">最小 5%  ·  最大 100%</text>
+    <text x="92" y="328" font-size="11.5" fill="#7C899D">加速启用  ·  散热被动</text>
+    <text x="92" y="356" font-size="10.5" fill="#35D0A5">日常推荐</text>
+    <rect x="270" y="264" width="52" height="21" rx="10.5" fill="#4C9AFF"/>
+    <text x="296" y="279" font-size="10" font-weight="700" fill="#12161E" text-anchor="middle">使用中</text>
+
+    <!-- 节能模式 -->
+    <rect x="24" y="398" width="312" height="136" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <circle cx="60" cy="442" r="20" fill="#35D0A5" fill-opacity="0.13"/>
+    <text x="60" y="449" font-size="18" font-weight="700" fill="#35D0A5" text-anchor="middle">节</text>
+    <text x="92" y="426" font-size="17" font-weight="700" fill="#C4CEDC">节能模式</text>
+    <text x="92" y="456" font-size="11.5" fill="#7C899D">最小 5%  ·  最大 55%</text>
+    <text x="92" y="476" font-size="11.5" fill="#7C899D">加速关闭  ·  散热被动</text>
+    <text x="92" y="504" font-size="10.5" fill="#7C899D">续航优先，性能受限</text>
+
+    <!-- 风扇与散热 -->
+    <rect x="24" y="546" width="312" height="162" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <text x="40" y="571" font-size="13" font-weight="700" fill="#C4CEDC">风扇与散热</text>
+    <rect x="278" y="558" width="42" height="19" rx="9.5" fill="#FFB454" fill-opacity="0.17"/>
+    <text x="299" y="572" font-size="10" font-weight="700" fill="#FFB454" text-anchor="middle">估算</text>
+    <!-- 风扇动画图形 -->
+    <circle cx="74" cy="628" r="31" fill="none" stroke="#212937" stroke-width="4"/>
+    <circle cx="74" cy="628" r="31" fill="none" stroke="#35D0A5" stroke-width="4" stroke-linecap="round"
+            stroke-dasharray="52.6 194.8" transform="rotate(-90 74 628)"/>
+    <g transform="translate(74,628) rotate(28)" fill="#35D0A5" fill-opacity="0.92">
+      <path d="M0,-3 C6,-8 14,-16 12,-22 C8,-20 3,-14 0,-8 Z"/>
+      <path d="M0,-3 C6,-8 14,-16 12,-22 C8,-20 3,-14 0,-8 Z" transform="rotate(90)"/>
+      <path d="M0,-3 C6,-8 14,-16 12,-22 C8,-20 3,-14 0,-8 Z" transform="rotate(180)"/>
+      <path d="M0,-3 C6,-8 14,-16 12,-22 C8,-20 3,-14 0,-8 Z" transform="rotate(270)"/>
+      <circle r="5" fill="#35D0A5"/>
+      <circle r="2.4" fill="#161B24"/>
+    </g>
+    <text x="122" y="612" font-size="16" font-weight="700" fill="#35D0A5">低速静音</text>
+    <text x="122" y="634" font-size="12" fill="#E6ECF5">估算转速 ≈ 2393 RPM</text>
+    <text x="122" y="652" font-size="11" fill="#7C899D">相对风量  27%</text>
+    <rect x="122" y="659" width="196" height="6" rx="3" fill="#212937"/>
+    <rect x="122" y="659" width="53" height="6" rx="3" fill="#35D0A5"/>
+    <text x="40" y="704" font-size="10" fill="#7C899D">热区 56℃ · 策略 被动 · 临界 110℃</text>
+
+    <!-- 操作日志 -->
+    <text x="26" y="733" font-size="13" font-weight="700" fill="#C4CEDC">操作日志</text>
+    <text x="26" y="757" font-size="11" fill="#7C899D">07:47  程序已启动</text>
+
+    <!-- 六个圆环 -->
+    <g fill="none" stroke-linecap="round">
+      <!-- CPU 19% -->
+      <circle cx="415" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="415" cy="148" r="40" stroke="#4C9AFF" stroke-width="7" stroke-dasharray="47.7 251.3" transform="rotate(-90 415 148)"/>
+      <!-- 频率 74.5% -->
+      <circle cx="524" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="524" cy="148" r="40" stroke="#9B8CFF" stroke-width="7" stroke-dasharray="187.2 251.3" transform="rotate(-90 524 148)"/>
+      <!-- 温度 56 -->
+      <circle cx="633" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="633" cy="148" r="40" stroke="#35D0A5" stroke-width="7" stroke-dasharray="140.7 251.3" transform="rotate(-90 633 148)"/>
+      <!-- 内存 38% -->
+      <circle cx="743" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="743" cy="148" r="40" stroke="#35D0A5" stroke-width="7" stroke-dasharray="95.5 251.3" transform="rotate(-90 743 148)"/>
+      <!-- GPU 12% -->
+      <circle cx="852" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="852" cy="148" r="40" stroke="#F472B6" stroke-width="7" stroke-dasharray="30.2 251.3" transform="rotate(-90 852 148)"/>
+      <!-- 磁盘 1% -->
+      <circle cx="961" cy="148" r="40" stroke="#212937" stroke-width="7"/>
+      <circle cx="961" cy="148" r="40" stroke="#22D3EE" stroke-width="7" stroke-dasharray="3 251.3" transform="rotate(-90 961 148)"/>
+    </g>
+    <g text-anchor="middle" font-weight="700" font-size="13" fill="#E6ECF5">
+      <text x="415" y="153">19%</text><text x="524" y="153">2.83GHz</text><text x="633" y="153">56°C</text>
+      <text x="743" y="153">38%</text><text x="852" y="153">12%</text><text x="961" y="153">1%</text>
+    </g>
+    <g text-anchor="middle" font-size="11" fill="#7C899D">
+      <text x="415" y="206">CPU 使用率</text><text x="524" y="206">CPU 频率</text><text x="633" y="206">CPU 温度</text>
+      <text x="743" y="206">内存占用</text><text x="852" y="206">GPU 使用率</text><text x="961" y="206">磁盘活动</text>
+    </g>
+
+    <!-- 实时曲线 -->
+    <rect x="360" y="244" width="656" height="172" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <text x="376" y="268" font-size="13" font-weight="700" fill="#C4CEDC">实时曲线 · 最近 60 秒</text>
+    <g font-size="11" fill="#7C899D">
+      <line x1="790" y1="268" x2="802" y2="268" stroke="#4C9AFF" stroke-width="2.2" stroke-linecap="round"/><text x="808" y="268">CPU</text>
+      <line x1="848" y1="268" x2="860" y2="268" stroke="#FF7A45" stroke-width="2.2" stroke-linecap="round"/><text x="866" y="268">温度</text>
+      <line x1="906" y1="268" x2="918" y2="268" stroke="#9B8CFF" stroke-width="2.2" stroke-linecap="round"/><text x="924" y="268">风扇</text>
+      <line x1="964" y1="268" x2="976" y2="268" stroke="#F4B0C8" stroke-width="2.2" stroke-linecap="round"/><text x="982" y="268">GPU</text>
+    </g>
+    <g stroke="#1E2634" stroke-width="1">
+      <line x1="404" y1="290" x2="954" y2="290"/><line x1="404" y1="307.5" x2="954" y2="307.5"/>
+      <line x1="404" y1="325" x2="954" y2="325"/><line x1="404" y1="342.5" x2="954" y2="342.5"/>
+      <line x1="404" y1="360" x2="954" y2="360"/>
+    </g>
+    <g font-size="11" fill="#7C899D" text-anchor="end">
+      <text x="396" y="294">100</text><text x="396" y="311.5">75</text><text x="396" y="329">50</text>
+      <text x="396" y="346.5">25</text><text x="396" y="364">0</text>
+    </g>
+    <!-- 曲线（60 秒窗口，右侧为最近采样） -->
+    <g fill="none" stroke-width="2" stroke-linejoin="round">
+      <polyline stroke="#FF7A45" points="700,322 712,321 760,322 820,321 880,322 940,321 954,322"/>
+      <polyline stroke="#4C9AFF" points="700,347 715,344 730,348 745,345 760,349 775,346 790,350 805,345 820,349 835,344 850,350 865,347 880,346 895,348 910,345 925,350 940,347 954,348"/>
+      <polyline stroke="#9B8CFF" points="700,355 730,352 780,347 830,345 880,346 920,348 954,349"/>
+      <polyline stroke="#F472B6" points="700,352 720,350 750,352 790,351 830,350 880,352 920,351 954,352"/>
+    </g>
+    <circle cx="954" cy="322" r="3" fill="#FF7A45"/>
+    <circle cx="954" cy="348" r="3" fill="#4C9AFF"/>
+    <circle cx="954" cy="349" r="3" fill="#9B8CFF"/>
+    <circle cx="954" cy="352" r="3" fill="#F472B6"/>
+    <text x="404" y="380" font-size="11" fill="#7C899D">60 秒前</text>
+    <text x="954" y="380" font-size="11" fill="#7C899D" text-anchor="end">现在</text>
+
+    <!-- 硬件与系统 -->
+    <rect x="360" y="426" width="322" height="250" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <text x="376" y="451" font-size="13" font-weight="700" fill="#C4CEDC">硬件与系统</text>
+    <g font-size="12" fill="#7C899D">
+      <text x="376" y="475">机型</text><text x="376" y="500">处理器</text><text x="376" y="525">显卡</text><text x="376" y="550">内存</text>
+      <text x="376" y="575">电池</text><text x="376" y="600">屏幕</text><text x="376" y="625">网络</text><text x="376" y="650">运行时长</text>
+    </g>
+    <g font-size="12" fill="#E6ECF5" text-anchor="end">
+      <text x="668" y="475">RuiTian 14 G1 AHP · 22BTZDP7CN</text>
+      <text x="668" y="500">Ryzen 7 8745HS · 8核16线程</text>
+      <text x="668" y="525">AMD Radeon 780M Graphics</text>
+      <text x="668" y="550">28.8 GB</text>
+      <text x="668" y="575">100% · 已接通电源 · 58.2Wh</text>
+      <text x="668" y="600">1920×1200 @ 60Hz</text>
+      <text x="668" y="625">↓ 14.0 KB/s  ↑ 15.0 KB/s</text>
+      <text x="668" y="650">4天 16小时 13分</text>
+    </g>
+
+    <!-- 功能开关与电源参数 -->
+    <rect x="694" y="426" width="322" height="250" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <text x="710" y="451" font-size="13" font-weight="700" fill="#C4CEDC">功能开关与电源参数</text>
+    <g font-size="12" fill="#E6ECF5">
+      <text x="710" y="484">游戏模式</text><text x="710" y="514">透明效果</text><text x="710" y="544">窗口动画</text>
+    </g>
+    <g font-size="11" fill="#35D0A5" text-anchor="end">
+      <text x="928" y="484">已开启</text><text x="928" y="514">已开启</text><text x="928" y="544">已开启</text>
+    </g>
+    <rect x="964" y="471" width="38" height="20" rx="10" fill="#35D0A5"/><circle cx="991" cy="481" r="7" fill="#FFFFFF"/>
+    <rect x="964" y="501" width="38" height="20" rx="10" fill="#4C9AFF"/><circle cx="991" cy="511" r="7" fill="#FFFFFF"/>
+    <rect x="964" y="531" width="38" height="20" rx="10" fill="#35D0A5"/><circle cx="991" cy="541" r="7" fill="#FFFFFF"/>
+    <line x1="710" y1="562" x2="1000" y2="562" stroke="#232C3A"/>
+    <g font-size="11" fill="#7C899D">
+      <text x="710" y="580">最小处理器状态</text><text x="710" y="600">最大处理器状态</text><text x="710" y="620">处理器加速模式</text>
+      <text x="710" y="640">系统散热方式</text><text x="710" y="660">Windows 电源模式</text>
+    </g>
+    <g font-size="11" fill="#E6ECF5" text-anchor="end">
+      <text x="1000" y="580">5%</text><text x="1000" y="600">100%</text><text x="1000" y="620">已启用</text>
+      <text x="1000" y="640">被动（优先降频）</text><text x="1000" y="660">平衡</text>
+    </g>
+
+    <!-- Top 5 进程 -->
+    <rect x="360" y="686" width="656" height="134" rx="14" fill="#161B24" stroke="#232C3A"/>
+    <text x="376" y="710" font-size="13" font-weight="700" fill="#C4CEDC">实时资源占用  Top 5 进程</text>
+    <text x="1000" y="710" font-size="11" fill="#7C899D" text-anchor="end">每 3 秒采样</text>
+    <g font-size="11.5">
+      <text x="376" y="735" fill="#FF7A45">1</text><text x="396" y="735" fill="#E6ECF5">msedgewebview2</text>
+      <text x="790" y="735" fill="#C4CEDC" text-anchor="end">8.3%  ·  1134 MB</text>
+      <text x="376" y="753" fill="#FFB454">2</text><text x="396" y="753" fill="#E6ECF5">Doubao</text>
+      <text x="790" y="753" fill="#C4CEDC" text-anchor="end">4.1%  ·  3437 MB</text>
+      <text x="376" y="771" fill="#7C899D">3</text><text x="396" y="771" fill="#E6ECF5">SDKDNS</text>
+      <text x="790" y="771" fill="#C4CEDC" text-anchor="end">1.1%  ·  709 MB</text>
+      <text x="376" y="789" fill="#7C899D">4</text><text x="396" y="789" fill="#E6ECF5">SearchHost</text>
+      <text x="790" y="789" fill="#C4CEDC" text-anchor="end">0.4%  ·  96 MB</text>
+      <text x="376" y="807" fill="#7C899D">5</text><text x="396" y="807" fill="#E6ECF5">PowerPilot</text>
+      <text x="790" y="807" fill="#C4CEDC" text-anchor="end">0.2%  ·  75 MB</text>
+    </g>
+    <g fill="#4C9AFF" fill-opacity="0.35">
+      <rect x="396" y="739" width="34" height="1.5"/><rect x="396" y="757" width="18" height="1.5"/>
+      <rect x="396" y="775" width="6" height="1.5"/><rect x="396" y="793" width="3" height="1.5"/>
+    </g>
+  </g>
+</svg>
