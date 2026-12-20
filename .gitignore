@@ -1,0 +1,8 @@
+# 编译与测试产物
+PowerPilot.exe
+selftest.txt
+
+# 临时文件
+*.tmp
+*.log
+.vs/
