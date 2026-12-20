@@ -2,7 +2,7 @@
 
 轻量、零外部依赖的 Windows 性能控制台：**笔记本 / 台式机通用**，单文件 exe（约 62 KB，C# 5 + .NET Framework 4.x WinForms，系统自带运行库，无需安装任何东西）。
 
-![界面预览](docs/preview.png)
+![界面预览](docs/preview.svg)
 
 ## 功能特性
 
