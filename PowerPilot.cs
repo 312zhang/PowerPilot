@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Management;
@@ -44,15 +45,39 @@ namespace PowerPilot
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
+        [DllImport("powrprof.dll")] public static extern uint PowerGetActiveScheme(IntPtr user, out IntPtr scheme);
+        [DllImport("powrprof.dll")] public static extern uint PowerReadACValueIndex(IntPtr user, IntPtr scheme, IntPtr sub, IntPtr setting, out uint val);
+        [DllImport("powrprof.dll")] public static extern uint PowerReadDCValueIndex(IntPtr user, IntPtr scheme, IntPtr sub, IntPtr setting, out uint val);
+        [DllImport("powrprof.dll")] public static extern uint PowerWriteACValueIndex(IntPtr user, IntPtr scheme, IntPtr sub, IntPtr setting, uint val);
+        [DllImport("powrprof.dll")] public static extern uint PowerWriteDCValueIndex(IntPtr user, IntPtr scheme, IntPtr sub, IntPtr setting, uint val);
+        [DllImport("powrprof.dll")] public static extern uint PowerSetActiveScheme(IntPtr user, IntPtr scheme);
+        [DllImport("kernel32.dll")] public static extern IntPtr LocalFree(IntPtr h);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+        public struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+            public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+            public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+            public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+        public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+        [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+        public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
         [StructLayout(LayoutKind.Sequential)]
         public struct PDH_VAL { public uint CStatus; public uint pad; public double d; }
         [StructLayout(LayoutKind.Sequential)]
         public struct PDH_ITEM { public IntPtr szName; public PDH_VAL val; }
+        public static readonly int PDH_ITEM_SIZE = Marshal.SizeOf(typeof(PDH_ITEM));
+        public static readonly int MEMSTATUS_SIZE = Marshal.SizeOf(typeof(MEMORYSTATUSEX));
         [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern uint PdhOpenQuery(string src, IntPtr user, out IntPtr query);
         [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern uint PdhAddEnglishCounter(IntPtr query, string path, IntPtr user, out IntPtr counter);
         [DllImport("pdh.dll")] public static extern uint PdhCollectQueryData(IntPtr query);
         [DllImport("pdh.dll")] public static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint fmt, out uint type, out PDH_VAL val);
-        [DllImport("pdh.dll")] public static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint fmt, out uint size, out uint count, IntPtr buf);
+        [DllImport("pdh.dll", EntryPoint = "PdhGetFormattedCounterArrayW")] public static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint fmt, out uint size, out uint count, IntPtr buf);
         [DllImport("pdh.dll")] public static extern uint PdhCloseQuery(IntPtr query);
     }
     static class C
@@ -75,22 +100,41 @@ namespace PowerPilot
         public static readonly Color Red = Color.FromArgb(255, 92, 92);
         public static readonly Color Amber = Color.FromArgb(255, 180, 84);
     }
+    static class L
+    {
+        public static bool En = false;
+        public static string T(string zh, string en) { return En ? en : zh; }
+        public static string ModeName(int i)
+        {
+            return i == 0 ? T("性能模式", "Performance") : (i == 1 ? T("平衡模式", "Balanced") : T("节能模式", "Power Saver"));
+        }
+    }
     class PdhSet : IDisposable
     {
         IntPtr _q;
         readonly Dictionary<string, IntPtr> _c = new Dictionary<string, IntPtr>();
+        public string LastError = "";
         public PdhSet()
         {
             IntPtr q;
-            if (Native.PdhOpenQuery(null, IntPtr.Zero, out q) == 0) _q = q;
+            uint r = Native.PdhOpenQuery(null, IntPtr.Zero, out q);
+            if (r == 0) _q = q; else LastError = "PdhOpenQuery=" + r;
         }
+        public bool Ok { get { return _q != IntPtr.Zero; } }
         public void Add(string key, string path)
         {
             if (_q == IntPtr.Zero) return;
             IntPtr c;
-            if (Native.PdhAddEnglishCounter(_q, path, IntPtr.Zero, out c) == 0) _c[key] = c;
+            uint r = Native.PdhAddEnglishCounter(_q, path, IntPtr.Zero, out c);
+            if (r == 0) _c[key] = c; else LastError = "Add " + path + "=" + r;
         }
-        public void Collect() { if (_q != IntPtr.Zero) Native.PdhCollectQueryData(_q); }
+        public bool Collect()
+        {
+            if (_q == IntPtr.Zero) return false;
+            uint r = Native.PdhCollectQueryData(_q);
+            if (r != 0) { LastError = "Collect=" + r; return false; }
+            return true;
+        }
         public bool Get(string key, out double v)
         {
             v = 0; IntPtr c;
@@ -99,6 +143,29 @@ namespace PowerPilot
             if (Native.PdhGetFormattedCounterValue(c, 0x200, out t, out val) != 0) return false;
             if (val.CStatus != 0 && val.CStatus != 1) return false;
             v = val.d; return true;
+        }
+        public bool GetNamed(string key, Dictionary<string, double> into)
+        {
+            IntPtr c;
+            if (!_c.TryGetValue(key, out c)) return false;
+            uint size = 0, count = 0;
+            uint r = Native.PdhGetFormattedCounterArray(c, 0x200, out size, out count, IntPtr.Zero);
+            if (r != 0x800007D2 || size == 0 || count == 0) return false;
+            IntPtr buf = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                r = Native.PdhGetFormattedCounterArray(c, 0x200, out size, out count, buf);
+                if (r != 0) return false;
+                for (int i = 0; i < count; i++)
+                {
+                    Native.PDH_ITEM it = (Native.PDH_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * Native.PDH_ITEM_SIZE), typeof(Native.PDH_ITEM));
+                    if (it.val.CStatus != 0 && it.val.CStatus != 1) continue;
+                    string nm = Marshal.PtrToStringUni(it.szName);
+                    if (!string.IsNullOrEmpty(nm)) into[nm] = it.val.d;
+                }
+                return true;
+            }
+            finally { Marshal.FreeHGlobal(buf); }
         }
         public double[] GetArray(string key)
         {
@@ -112,11 +179,10 @@ namespace PowerPilot
             {
                 r = Native.PdhGetFormattedCounterArray(c, 0x200, out size, out count, buf);
                 if (r != 0) return new double[0];
-                int itemSize = Marshal.SizeOf(typeof(Native.PDH_ITEM));
                 double[] arr = new double[count];
                 for (int i = 0; i < count; i++)
                 {
-                    Native.PDH_ITEM it = (Native.PDH_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * itemSize), typeof(Native.PDH_ITEM));
+                    Native.PDH_ITEM it = (Native.PDH_ITEM)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + i * Native.PDH_ITEM_SIZE), typeof(Native.PDH_ITEM));
                     arr[i] = (it.val.CStatus == 0 || it.val.CStatus == 1) ? it.val.d : -1;
                 }
                 return arr;
@@ -125,11 +191,11 @@ namespace PowerPilot
         }
         public void Dispose() { if (_q != IntPtr.Zero) { Native.PdhCloseQuery(_q); _q = IntPtr.Zero; } }
     }
-    class ProcInfo { public string Name; public double CpuPct; public double MemMB; }
+    class ProcInfo { public string Name; public double CpuPct; public double MemMB; public List<int> Pids = new List<int>(); }
     class Metrics
     {
         public double CpuPct, FreqMHz, TempC, MemPct, MemUsedGB, MemTotalGB, GpuPct, DiskPct, NetDownKB, NetUpKB;
-        public int BatPct; public bool OnAc;
+        public int BatPct; public bool OnAc; public int BatSec = -1; public bool BatCharging;
         public bool HasTemp, HasGpu;
         public int FanRpmReal = -1;
         public string FanRpmSource = "";
@@ -137,10 +203,27 @@ namespace PowerPilot
     }
     class ModeDef
     {
-        public string Name, Icon, LineA, LineB, Warn;
+        public string Icon, Warn;
         public int Min, Max, Boost, Cool;
         public string Overlay;
         public Color Accent;
+        public string Name { get { return L.ModeName(Idx); } }
+        public int Idx;
+        public string LineA { get { return L.T("最小 ", "Min ") + Min + "%  ·  " + L.T("最大 ", "Max ") + Max + "%"; } }
+        public string LineB { get { return L.T("加速 ", "Boost ") + BoostName(Boost) + "  ·  " + L.T("散热 ", "Cool ") + CoolName(Cool); } }
+        public static string BoostName(int b)
+        {
+            switch (b)
+            {
+                case 0: return L.T("关闭", "Off");
+                case 1: return L.T("启用", "On");
+                case 2: return L.T("激进", "Aggressive");
+                case 3: return L.T("高效启用", "Efficient On");
+                case 4: return L.T("高效激进", "Efficient Aggressive");
+                default: return L.T("默认", "Default");
+            }
+        }
+        public static string CoolName(int c) { return c == 0 ? L.T("被动", "Passive") : (c == 1 ? L.T("主动", "Active") : L.T("默认", "Default")); }
     }
     class SysInfo
     {
@@ -148,6 +231,8 @@ namespace PowerPilot
         public int Cores, Threads;
         public double RamGB, MaxClockMHz = 3000;
         public bool HasBattery;
+        public int BatteryHealth = -1;
+        public bool HasBrightness;
         public static SysInfo Load()
         {
             SysInfo s = new SysInfo();
@@ -166,8 +251,7 @@ namespace PowerPilot
             }
             catch { }
             s.Threads = Environment.ProcessorCount;
-            s.Cores = s.Threads / 2;
-            if (s.Cores < 1) s.Cores = 1;
+            s.Cores = s.Threads;
             try
             {
                 string cores = Wmi("root\\cimv2", "SELECT NumberOfCores FROM Win32_Processor", "NumberOfCores");
@@ -207,10 +291,10 @@ namespace PowerPilot
                         }
                     }
                 }
-                s.Gpu = gpus.Count > 0 ? string.Join(" / ", gpus.ToArray()) : "未识别";
+                s.Gpu = gpus.Count > 0 ? string.Join(" / ", gpus.ToArray()) : L.T("未识别", "Unknown");
                 s.Screen = pb.Width + "×" + pb.Height + refresh;
                 int mc = System.Windows.Forms.Screen.AllScreens.Length;
-                if (mc > 1) s.Screen += " · " + mc + " 屏";
+                if (mc > 1) s.Screen += " · " + mc + L.T(" 屏", " displays");
             }
             catch { }
             try
@@ -222,13 +306,21 @@ namespace PowerPilot
             try
             {
                 string fc = Wmi("root\\wmi", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity", "FullChargedCapacity");
-                double w0; if (double.TryParse(fc, out w0) && w0 > 0) s.BatteryCap = (w0 / 1000.0).ToString("0.0") + "Wh";
+                string dc = Wmi("root\\wmi", "SELECT DesignedCapacity FROM BatteryStaticData", "DesignedCapacity");
+                double f0, d0;
+                if (double.TryParse(fc, NumberStyles.Float, CultureInfo.InvariantCulture, out f0) && f0 > 0)
+                {
+                    s.BatteryCap = (f0 / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "Wh";
+                    if (double.TryParse(dc, NumberStyles.Float, CultureInfo.InvariantCulture, out d0) && d0 > 0)
+                        s.BatteryHealth = (int)Math.Round(f0 / d0 * 100.0);
+                }
             }
             catch { }
+            s.HasBrightness = Brightness.Supported();
             try
             {
                 Native.MEMORYSTATUSEX ms = new Native.MEMORYSTATUSEX();
-                ms.dwLength = (uint)Marshal.SizeOf(typeof(Native.MEMORYSTATUSEX));
+                ms.dwLength = (uint)Native.MEMSTATUS_SIZE;
                 if (Native.GlobalMemoryStatusEx(ref ms)) s.RamGB = ms.ullTotalPhys / 1073741824.0;
             }
             catch { }
@@ -263,72 +355,136 @@ namespace PowerPilot
             return "";
         }
     }
+    static class Brightness
+    {
+        static bool? _supported;
+        public static bool Supported()
+        {
+            if (_supported.HasValue) return _supported.Value;
+            try
+            {
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness"))
+                {
+                    foreach (ManagementObject o in se.Get()) { _supported = true; return true; }
+                }
+            }
+            catch { }
+            _supported = false; return false;
+        }
+        public static int Get()
+        {
+            try
+            {
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness"))
+                {
+                    foreach (ManagementObject o in se.Get())
+                    {
+                        object v = o["CurrentBrightness"];
+                        if (v != null) return Convert.ToInt32(v);
+                    }
+                }
+            }
+            catch { }
+            return -1;
+        }
+        public static bool Set(int value)
+        {
+            if (value < 0) value = 0; if (value > 100) value = 100;
+            try
+            {
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher("root\\wmi", "SELECT InstanceName FROM WmiMonitorBrightness"))
+                {
+                    bool any = false;
+                    foreach (ManagementObject o in se.Get())
+                    {
+                        using (ManagementObject m = new ManagementObject("root\\wmi", "WmiMonitorBrightnessMethods.InstanceName='" + o["InstanceName"] + "'", null))
+                        {
+                            m.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)value });
+                            any = true;
+                        }
+                    }
+                    return any;
+                }
+            }
+            catch { return false; }
+        }
+    }
+    static class RefreshRate
+    {
+        public static int Current()
+        {
+            Native.DEVMODE dm = new Native.DEVMODE();
+            dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+            if (!Native.EnumDisplaySettings(null, -1, ref dm)) return 0;
+            return dm.dmDisplayFrequency;
+        }
+        public static List<int> Available()
+        {
+            List<int> l = new List<int>();
+            Native.DEVMODE cur = new Native.DEVMODE();
+            cur.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+            if (!Native.EnumDisplaySettings(null, -1, ref cur)) return l;
+            for (int i = 0; ; i++)
+            {
+                Native.DEVMODE dm = new Native.DEVMODE();
+                dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+                if (!Native.EnumDisplaySettings(null, i, ref dm)) break;
+                if (dm.dmPelsWidth == cur.dmPelsWidth && dm.dmPelsHeight == cur.dmPelsHeight && dm.dmBitsPerPel == cur.dmBitsPerPel
+                    && dm.dmDisplayFrequency > 1 && !l.Contains(dm.dmDisplayFrequency)) l.Add(dm.dmDisplayFrequency);
+            }
+            l.Sort();
+            return l;
+        }
+        public static int Set(int hz)
+        {
+            Native.DEVMODE dm = new Native.DEVMODE();
+            dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
+            if (!Native.EnumDisplaySettings(null, -1, ref dm)) return -1;
+            dm.dmDisplayFrequency = hz;
+            dm.dmFields = 0x80000 | 0x100000 | 0x400000;
+            return Native.ChangeDisplaySettings(ref dm, 0);
+        }
+    }
     class PowerManager
     {
         public const string SubProc = "54533251-82be-4824-96c1-47b60b740d00";
         public const string GuidMin = "893dee8e-2bef-41e0-89c6-b55d0929964c";
         public const string GuidMax = "bc5038f7-23e0-4960-96da-33abaf5935ec";
         public const string GuidBoost = "be337238-0d82-4146-a960-4f3749d470c7";
-        public const string GuidCool = "94d3a615-a899-4ac5-ae2b-e4d8f634367f";
+        public const string GuidCool = "94d3a615-a899-4ac5-ae2e-e4d8f634367f";
         public const string OverlayPerf = "ded574b5-45a0-4f42-8737-46345c09c238";
         public const string OverlaySave = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+        public const string RegPower = @"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
         public string ActiveScheme = "";
         public int Min = -1, Max = -1, Boost = -1, Cool = -1;
         public int MinDc = -1, MaxDc = -1, BoostDc = -1, CoolDc = -1;
         public string Overlay = "";
         public bool OverlayApplied = true;
-        static readonly string PowerCfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "powercfg.exe");
-        public static string Run(string file, string args)
+        public bool CoolSupported = true;
+        public string LastError = "";
+        static readonly IntPtr PtrSub = G(SubProc);
+        static readonly IntPtr PtrMin = G(GuidMin);
+        static readonly IntPtr PtrMax = G(GuidMax);
+        static readonly IntPtr PtrBoost = G(GuidBoost);
+        static readonly IntPtr PtrCool = G(GuidCool);
+        static IntPtr G(string s)
+        {
+            byte[] b = Guid.Parse(s).ToByteArray();
+            IntPtr h = Marshal.AllocHGlobal(16);
+            Marshal.Copy(b, 0, h, 16);
+            return h;
+        }
+        static int Read(IntPtr sch, IntPtr set, bool dc)
+        {
+            uint v;
+            uint r = dc ? Native.PowerReadDCValueIndex(IntPtr.Zero, sch, PtrSub, set, out v) : Native.PowerReadACValueIndex(IntPtr.Zero, sch, PtrSub, set, out v);
+            return r == 0 ? (int)v : -1;
+        }
+        int ReadReg(string settingGuid, string valueName)
         {
             try
             {
-                ProcessStartInfo si = new ProcessStartInfo(file, args);
-                si.CreateNoWindow = true;
-                si.UseShellExecute = false;
-                si.RedirectStandardOutput = true;
-                si.RedirectStandardError = true;
-                using (Process p = Process.Start(si))
-                {
-                    string o = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(8000);
-                    return o;
-                }
-            }
-            catch { return ""; }
-        }
-        public void Refresh()
-        {
-            string o = Run(PowerCfg, "/getactivescheme");
-            Match mm = Regex.Match(o, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
-            ActiveScheme = mm.Success ? mm.Value : "";
-            Min = ReadReg(GuidMin); Max = ReadReg(GuidMax); Boost = ReadReg(GuidBoost); Cool = ReadReg(GuidCool);
-            MinDc = ReadRegDc(GuidMin); MaxDc = ReadRegDc(GuidMax); BoostDc = ReadRegDc(GuidBoost); CoolDc = ReadRegDc(GuidCool);
-            try
-            {
-                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes"))
-                {
-                    if (k != null)
-                    {
-                        object ov = k.GetValue("ActiveOverlayScheme");
-                        Overlay = ov == null ? "" : ov.ToString();
-                    }
-                }
-            }
-            catch { }
-        }
-        int ReadReg(string settingGuid)
-        {
-            return ReadRegValue(settingGuid, "ACSettingIndex");
-        }
-        int ReadRegDc(string settingGuid)
-        {
-            return ReadRegValue(settingGuid, "DCSettingIndex");
-        }
-        int ReadRegValue(string settingGuid, string valueName)
-        {
-            try
-            {
-                string path = @"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\" + ActiveScheme + @"\" + SubProc + @"\" + settingGuid;
+                string path = RegPower + @"\" + ActiveScheme + @"\" + SubProc + @"\" + settingGuid;
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(path))
                 {
                     if (k == null) return -1;
@@ -339,21 +495,65 @@ namespace PowerPilot
             }
             catch { return -1; }
         }
-        public bool Apply(ModeDef m)
+        public void Refresh()
         {
-            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMin + " " + m.Min);
-            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMin + " " + m.Min);
-            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMax + " " + m.Max);
-            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMax + " " + m.Max);
-            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidBoost + " " + m.Boost);
-            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidBoost + " " + m.Boost);
-            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidCool + " " + m.Cool);
-            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidCool + " " + m.Cool);
-            Run(PowerCfg, "/setactive SCHEME_CURRENT");
+            IntPtr sch = IntPtr.Zero;
+            if (Native.PowerGetActiveScheme(IntPtr.Zero, out sch) == 0 && sch != IntPtr.Zero)
+            {
+                byte[] gb = new byte[16]; Marshal.Copy(sch, gb, 0, 16);
+                ActiveScheme = new Guid(gb).ToString();
+                try
+                {
+                    Min = Read(sch, PtrMin, false); Max = Read(sch, PtrMax, false);
+                    Boost = Read(sch, PtrBoost, false); Cool = Read(sch, PtrCool, false);
+                    MinDc = Read(sch, PtrMin, true); MaxDc = Read(sch, PtrMax, true);
+                    BoostDc = Read(sch, PtrBoost, true); CoolDc = Read(sch, PtrCool, true);
+                }
+                finally { Native.LocalFree(sch); }
+            }
+            if (Min < 0) Min = ReadReg(GuidMin, "ACSettingIndex");
+            if (Max < 0) Max = ReadReg(GuidMax, "ACSettingIndex");
+            if (Boost < 0) Boost = ReadReg(GuidBoost, "ACSettingIndex");
+            if (Cool < 0) Cool = ReadReg(GuidCool, "ACSettingIndex");
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(RegPower))
+                {
+                    if (k != null)
+                    {
+                        object ov = k.GetValue("ActiveOverlayScheme");
+                        Overlay = ov == null ? "" : ov.ToString();
+                    }
+                }
+            }
+            catch { }
+        }
+        public string Apply(ModeDef m)
+        {
+            LastError = "";
+            IntPtr sch = IntPtr.Zero;
+            uint r = Native.PowerGetActiveScheme(IntPtr.Zero, out sch);
+            if (r != 0 || sch == IntPtr.Zero) { LastError = "PowerGetActiveScheme=" + r; return LastError; }
+            try
+            {
+                uint w = 0, wc = 0;
+                w |= Native.PowerWriteACValueIndex(IntPtr.Zero, sch, PtrSub, PtrMin, (uint)m.Min);
+                w |= Native.PowerWriteDCValueIndex(IntPtr.Zero, sch, PtrSub, PtrMin, (uint)m.Min);
+                w |= Native.PowerWriteACValueIndex(IntPtr.Zero, sch, PtrSub, PtrMax, (uint)m.Max);
+                w |= Native.PowerWriteDCValueIndex(IntPtr.Zero, sch, PtrSub, PtrMax, (uint)m.Max);
+                w |= Native.PowerWriteACValueIndex(IntPtr.Zero, sch, PtrSub, PtrBoost, (uint)m.Boost);
+                w |= Native.PowerWriteDCValueIndex(IntPtr.Zero, sch, PtrSub, PtrBoost, (uint)m.Boost);
+                wc |= Native.PowerWriteACValueIndex(IntPtr.Zero, sch, PtrSub, PtrCool, (uint)m.Cool);
+                wc |= Native.PowerWriteDCValueIndex(IntPtr.Zero, sch, PtrSub, PtrCool, (uint)m.Cool);
+                if (wc != 0) CoolSupported = false;
+                uint a = Native.PowerSetActiveScheme(IntPtr.Zero, sch);
+                if (w != 0 || a != 0) { LastError = "PowerWrite=" + w + " PowerSetActiveScheme=" + a; }
+            }
+            finally { Native.LocalFree(sch); }
             bool overlayOk = true;
             try
             {
-                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", true))
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(RegPower, true))
                 {
                     if (k == null) overlayOk = false;
                     else
@@ -366,7 +566,7 @@ namespace PowerPilot
             catch { overlayOk = false; }
             OverlayApplied = overlayOk;
             Refresh();
-            return true;
+            return LastError;
         }
     }
     static class FanReader
@@ -409,7 +609,7 @@ namespace PowerPilot
                         object v = o["Value"];
                         if (v == null) continue;
                         double d;
-                        if (!double.TryParse(Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) continue;
+                        if (!double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) continue;
                         if (d > 0 && (best == 0 || d > best)) best = (int)Math.Round(d);
                     }
                     return best > 0 ? best : -1;
@@ -439,19 +639,24 @@ namespace PowerPilot
     }
     class Monitor
     {
+        public const int HistLen = 300;
         public static volatile Metrics Current = new Metrics();
+        public static readonly double[] HCpu = new double[HistLen], HTemp = new double[HistLen], HMem = new double[HistLen], HFan = new double[HistLen], HGpu = new double[HistLen], HDisk = new double[HistLen];
+        public static int HCount;
+        public static DateTime HLast;
+        public static string LastError = "";
+        readonly PdhSet _pdhp = new PdhSet();
         readonly PdhSet _pdh = new PdhSet();
         Thread _th; volatile bool _stop;
         NetworkInterface[] _nics = new NetworkInterface[0];
         long _lastRx, _lastTx; DateTime _lastNet = DateTime.MinValue;
-        Dictionary<int, TimeSpan> _prevCpu = new Dictionary<int, TimeSpan>();
-        DateTime _prevProcTime = DateTime.MinValue;
         List<ProcInfo> _top = new List<ProcInfo>();
         int _tick;
         string _fanSrc = "";
         int _realRpm = -1;
         int _fanRound;
-        static readonly string[] SkipProcs = { "Idle", "System", "Registry", "Memory Compression", "Secure System", "smss", "csrss", "wininit" };
+        static readonly Regex InstSuffix = new Regex(@"#\d+$", RegexOptions.Compiled);
+        public string InitError { get { return _pdh.LastError + (_pdh.LastError != "" && _pdhp.LastError != "" ? "; " : "") + _pdhp.LastError; } }
         public Monitor()
         {
             _pdh.Add("cpu", @"\Processor(_Total)\% Processor Time");
@@ -459,6 +664,9 @@ namespace PowerPilot
             _pdh.Add("disk", @"\PhysicalDisk(_Total)\% Disk Time");
             _pdh.Add("temp", @"\Thermal Zone Information(*)\Temperature");
             _pdh.Add("gpu", @"\GPU Engine(*)\Utilization Percentage");
+            _pdhp.Add("pcpu", @"\Process(*)\% Processor Time");
+            _pdhp.Add("pmem", @"\Process(*)\Working Set");
+            _pdhp.Add("ppid", @"\Process(*)\ID Process");
         }
         public void Start()
         {
@@ -475,7 +683,7 @@ namespace PowerPilot
             }
             catch { }
             ThreadPool.QueueUserWorkItem(delegate { try { _fanSrc = FanReader.Detect(); } catch { _fanSrc = ""; } });
-            _pdh.Collect();
+            _pdh.Collect(); _pdhp.Collect();
             _th = new Thread(Loop);
             _th.IsBackground = true;
             _th.Priority = ThreadPriority.BelowNormal;
@@ -487,7 +695,8 @@ namespace PowerPilot
             while (!_stop)
             {
                 Thread.Sleep(1000);
-                try { Sample(); _tick++; if (_tick % 3 == 0) SampleProcs(); } catch { }
+                try { Sample(); _tick++; if (_tick % 3 == 0) SampleProcs(); }
+                catch (Exception ex) { LastError = ex.GetType().Name + ": " + ex.Message; }
             }
         }
         static double Clamp(double v, double a, double b) { return v < a ? a : (v > b ? b : v); }
@@ -504,7 +713,7 @@ namespace PowerPilot
         }
         void Sample()
         {
-            _pdh.Collect();
+            if (!_pdh.Collect()) { if (_pdh.LastError != "") LastError = _pdh.LastError; }
             Metrics m = new Metrics();
             double v;
             if (_pdh.Get("cpu", out v)) m.CpuPct = Clamp(v, 0, 100);
@@ -525,7 +734,7 @@ namespace PowerPilot
             try
             {
                 Native.MEMORYSTATUSEX ms = new Native.MEMORYSTATUSEX();
-                ms.dwLength = (uint)Marshal.SizeOf(typeof(Native.MEMORYSTATUSEX));
+                ms.dwLength = (uint)Native.MEMSTATUS_SIZE;
                 if (Native.GlobalMemoryStatusEx(ref ms))
                 {
                     m.MemTotalGB = ms.ullTotalPhys / 1073741824.0;
@@ -539,8 +748,10 @@ namespace PowerPilot
                 Native.SYSTEM_POWER_STATUS sp;
                 if (Native.GetSystemPowerStatus(out sp))
                 {
-                    m.OnAc = sp.ACLineStatus == 1;
+                    m.OnAc = sp.ACLineStatus == 1 || sp.BatteryFlag == 128;
                     m.BatPct = sp.BatteryLifePercent == 255 ? -1 : sp.BatteryLifePercent;
+                    m.BatCharging = (sp.BatteryFlag & 8) != 0;
+                    m.BatSec = sp.BatteryLifeTime > 0 && sp.BatteryLifeTime != -1 ? sp.BatteryLifeTime : -1;
                 }
             }
             catch { }
@@ -567,50 +778,51 @@ namespace PowerPilot
             m.FanRpmReal = _realRpm;
             m.FanRpmSource = _fanSrc;
             m.Top = _top;
+            PushHistory(m);
             Current = m;
+        }
+        static void PushHistory(Metrics m)
+        {
+            lock (HCpu)
+            {
+                Array.Copy(HCpu, 1, HCpu, 0, HistLen - 1); HCpu[HistLen - 1] = m.CpuPct;
+                Array.Copy(HTemp, 1, HTemp, 0, HistLen - 1); HTemp[HistLen - 1] = m.HasTemp ? m.TempC : 0;
+                Array.Copy(HMem, 1, HMem, 0, HistLen - 1); HMem[HistLen - 1] = m.MemPct;
+                Array.Copy(HFan, 1, HFan, 0, HistLen - 1); HFan[HistLen - 1] = m.FanRpmReal > 0 ? m.FanRpmReal : -1;
+                Array.Copy(HGpu, 1, HGpu, 0, HistLen - 1); HGpu[HistLen - 1] = m.HasGpu ? m.GpuPct : 0;
+                Array.Copy(HDisk, 1, HDisk, 0, HistLen - 1); HDisk[HistLen - 1] = m.DiskPct;
+                if (HCount < HistLen) HCount++;
+                HLast = DateTime.Now;
+            }
         }
         void SampleProcs()
         {
-            DateTime now = DateTime.UtcNow;
-            Process[] ps;
-            try { ps = Process.GetProcesses(); } catch { return; }
-            Dictionary<int, TimeSpan> cur = new Dictionary<int, TimeSpan>();
-            List<ProcInfo> list = new List<ProcInfo>();
-            double totalMs = (now - _prevProcTime).TotalMilliseconds;
+            if (!_pdhp.Collect()) return;
+            Dictionary<string, double> cpu = new Dictionary<string, double>(256), mem = new Dictionary<string, double>(256), pid = new Dictionary<string, double>(256);
+            if (!_pdhp.GetNamed("pcpu", cpu)) return;
+            _pdhp.GetNamed("pmem", mem); _pdhp.GetNamed("ppid", pid);
+            Dictionary<string, ProcInfo> agg = new Dictionary<string, ProcInfo>(128);
             int cores = Environment.ProcessorCount;
-            foreach (Process p in ps)
+            foreach (KeyValuePair<string, double> kv in cpu)
             {
-                string pname = "";
-                bool skip = false;
-                try { pname = p.ProcessName; skip = Array.IndexOf(SkipProcs, pname) >= 0; } catch { skip = true; }
-                if (skip) { try { p.Dispose(); } catch { } continue; }
-                try
-                {
-                    TimeSpan ct = p.TotalProcessorTime;
-                    cur[p.Id] = ct;
-                    double pct = 0;
-                    TimeSpan old;
-                    if (_prevProcTime != DateTime.MinValue && totalMs > 100 && _prevCpu.TryGetValue(p.Id, out old))
-                    {
-                        double d = (ct - old).TotalMilliseconds;
-                        if (d > 0) pct = d / (totalMs * cores) * 100;
-                    }
-                    list.Add(new ProcInfo { Name = pname, CpuPct = pct, MemMB = p.WorkingSet64 / 1048576.0 });
-                }
-                catch { }
-                finally { try { p.Dispose(); } catch { } }
+                string inst = kv.Key;
+                if (inst == "_Total" || inst == "Idle") continue;
+                string name = InstSuffix.Replace(inst, "");
+                ProcInfo p;
+                if (!agg.TryGetValue(name, out p)) { p = new ProcInfo { Name = name }; agg[name] = p; }
+                p.CpuPct += Clamp(kv.Value / cores, 0, 100);
+                double mv;
+                if (mem.TryGetValue(inst, out mv)) p.MemMB += mv / 1048576.0;
+                double pv;
+                if (pid.TryGetValue(inst, out pv) && pv > 0) p.Pids.Add((int)pv);
             }
-            _prevCpu = cur; _prevProcTime = now;
             List<ProcInfo> top = new List<ProcInfo>();
-            foreach (var g in list.GroupBy(x => x.Name).OrderByDescending(g => g.Sum(x => x.CpuPct)).ThenByDescending(g => g.Sum(x => x.MemMB)).Take(5))
-            {
-                top.Add(new ProcInfo { Name = g.Key, CpuPct = g.Sum(x => x.CpuPct), MemMB = g.Sum(x => x.MemMB) });
-            }
+            foreach (ProcInfo p in agg.Values.OrderByDescending(x => x.CpuPct).ThenByDescending(x => x.MemMB).Take(5)) top.Add(p);
             _top = top;
             if (!string.IsNullOrEmpty(_fanSrc))
             {
                 _fanRound++;
-                if ((_fanRound & 1) == 1) { try { _realRpm = FanReader.Read(_fanSrc); } catch { } }
+                if ((_fanRound & 1) == 1) { try { _realRpm = FanReader.Read(_fanSrc); } catch { _realRpm = -1; } }
             }
         }
     }
@@ -626,17 +838,14 @@ namespace PowerPilot
             return Math.Max(0, Math.Min(100, d));
         }
         public static int Rpm(double duty) { return (int)Math.Round(1500 + duty / 100.0 * 3300); }
-        public static double RpmToDuty(int rpm)
-        {
-            return Math.Max(0, Math.Min(100, (rpm - 1000) / 3500.0 * 100.0));
-        }
+        public static double RpmToDuty(int rpm) { return Math.Max(0, Math.Min(100, (rpm - 1000) / 3500.0 * 100.0)); }
         public static string StateName(double duty)
         {
-            if (duty < 12) return "停转 / 怠速";
-            if (duty < 35) return "低速静音";
-            if (duty < 60) return "中速运行";
-            if (duty < 80) return "高速运行";
-            return "全速运转";
+            if (duty < 12) return L.T("停转 / 怠速", "Stopped / Idle");
+            if (duty < 35) return L.T("低速静音", "Low & Quiet");
+            if (duty < 60) return L.T("中速运行", "Mid Speed");
+            if (duty < 80) return L.T("高速运行", "High Speed");
+            return L.T("全速运转", "Full Speed");
         }
         public static Color StateColor(double duty)
         {
@@ -645,6 +854,42 @@ namespace PowerPilot
             if (duty < 60) return C.Blue;
             if (duty < 80) return C.Amber;
             return C.Orange;
+        }
+    }
+    static class Settings
+    {
+        public const string Key = @"Software\PowerPilot";
+        public static int GetInt(string n, int def)
+        {
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { if (k != null) { object v = k.GetValue(n); if (v != null) return Convert.ToInt32(v); } } } catch { }
+            return def;
+        }
+        public static void SetInt(string n, int v) { try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue(n, v, RegistryValueKind.DWord); } catch { } }
+        public static string GetStr(string n, string def)
+        {
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key)) { if (k != null) { object v = k.GetValue(n); if (v != null) return v.ToString(); } } } catch { }
+            return def;
+        }
+        public static void SetStr(string n, string v) { try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Key)) k.SetValue(n, v, RegistryValueKind.String); } catch { } }
+        public static bool AutoStart
+        {
+            get
+            {
+                try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) { return k != null && k.GetValue("PowerPilot") != null; } }
+                catch { return false; }
+            }
+            set
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    {
+                        if (value) k.SetValue("PowerPilot", "\"" + Application.ExecutablePath + "\" --minimized", RegistryValueKind.String);
+                        else k.DeleteValue("PowerPilot", false);
+                    }
+                }
+                catch { }
+            }
         }
     }
     class FanWheel : Control
@@ -658,8 +903,18 @@ namespace PowerPilot
             Size = new Size(72, 72);
             TabStop = false;
             _t = new System.Windows.Forms.Timer();
-            _t.Interval = 120;
-            _t.Tick += delegate { Form pf = Parent as Form; if (Duty >= 3 && Visible && pf != null && pf.WindowState != FormWindowState.Minimized) { _angle += 1.4 + Duty * 0.11; if (_angle >= 360) _angle -= 360; Invalidate(); } };
+            _t.Interval = 150;
+            _t.Tick += delegate
+            {
+                Form pf = Parent as Form;
+                if (Duty >= 3 && Visible && pf != null && pf.WindowState != FormWindowState.Minimized)
+                {
+                    _angle += 1.4 + Duty * 0.11; if (_angle >= 360) _angle -= 360;
+                    Invalidate();
+                }
+                int want = Duty < 3 ? 1000 : (Duty < 35 ? 160 : (Duty < 60 ? 120 : 90));
+                if (_t.Interval != want) _t.Interval = want;
+            };
             _t.Start();
         }
         protected override void OnPaint(PaintEventArgs e)
@@ -711,28 +966,30 @@ namespace PowerPilot
         int _activeMode = 1;
         Rectangle[] _modeRects = new Rectangle[3];
         Rectangle[] _togRects = new Rectangle[3];
-        Rectangle _btnMin, _btnClose;
-        int _hoverMode = -1, _hoverTog = -1;
-        bool _hoverMin, _hoverClose;
-        bool _applying;
+        Rectangle[] _procRects = new Rectangle[5];
+        Rectangle _btnMin, _btnClose, _btnSmart, _btnEdit, _expRect, _rrRect, _brightTrack;
+        int _hoverMode = -1, _hoverTog = -1, _hoverProc = -1;
+        bool _hoverMin, _hoverClose, _hoverSmart, _hoverEdit, _hoverExp, _hoverRr;
+        bool _applying; int _applyingIdx = -1;
         readonly List<string> _logs = new List<string>();
         bool _gameMode = true, _transparency = true, _anim = true;
+        bool _smart;
+        DateTime _smartHoldUntil = DateTime.MinValue, _smartCooldownUntil = DateTime.MinValue, _hotSince = DateTime.MinValue;
+        bool _tempAlerted, _cpuAlerted; DateTime _cpuHotSince = DateTime.MinValue;
         double[] _disp = new double[6];
         bool _dispInit;
+        int _brightness = -1; bool _brightDragging;
         string _fam = "Microsoft YaHei UI";
+        NotifyIcon _tray; bool _exiting, _trayHintShown, _posDirty;
         const int W = 1040, H = 840;
-        Rectangle RLeft = new Rectangle(24, 102, 312, 136);
-        Rectangle RFan = new Rectangle(24, 546, 312, 162);
+        Rectangle RFan = new Rectangle(24, 546, 312, 184);
         Rectangle RChart = new Rectangle(360, 244, 656, 172);
         Rectangle RInfo = new Rectangle(360, 426, 322, 250);
         Rectangle RFeat = new Rectangle(694, 426, 322, 250);
         Rectangle RProc = new Rectangle(360, 686, 656, 134);
         FanWheel _fanWheel;
         double _fanDuty = 25;
-        double[] hCpu = new double[60], hTemp = new double[60], hFan = new double[60], hGpu = new double[60];
-        int hCount = 0;
         float _scale = 1f;
-        Bitmap _back;
         Font fTitle, fTag, fSection, fCardTitle, fIcon, fCardBody, fCardWarn, fRingVal, fRingCap, fBody, fSmall, fLog, fBadge, fPlc, fProc, fFanState, fFanNote;
         FontFamily _ff;
         readonly Dictionary<int, SolidBrush> _brCache = new Dictionary<int, SolidBrush>();
@@ -741,9 +998,8 @@ namespace PowerPilot
         readonly double[] _target = new double[6];
         readonly StringFormat _sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         LinearGradientBrush _gradBrush;
-        Graphics _backG;
-        int _titleW = -1;
-        int[] _legendW;
+        Bitmap _static;
+        readonly int[] _legendW = new int[4];
         SolidBrush Br(Color c)
         {
             int k = c.ToArgb(); SolidBrush b;
@@ -767,14 +1023,18 @@ namespace PowerPilot
             GraphicsPath p;
             if (_pathCache.TryGetValue(k, out p)) return p;
             p = Round(r, rad);
-            if (_pathCache.Count < 96) _pathCache[k] = p;
+            if (_pathCache.Count < 128) _pathCache[k] = p;
             return p;
         }
-        public MainForm()
+        Font F(float pt, FontStyle st)
+        {
+            return new Font(_ff, (float)(pt * 96.0 / 72.0 * _scale), st, GraphicsUnit.Pixel);
+        }
+        public MainForm(bool startHidden)
         {
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = FormStartPosition.Manual;
             try
             {
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -787,69 +1047,121 @@ namespace PowerPilot
                         {
                             object v = dk.GetValue("AppliedDPI");
                             float d;
-                            if (v != null && float.TryParse(v.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) && d >= 96f && d <= 480f) sysDpi = d;
+                            if (v != null && float.TryParse(v.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d >= 96f && d <= 480f) sysDpi = d;
                         }
                     }
                 }
                 catch { }
                 float want = sysDpi / 96f;
-                if (want < 1f) want = 1f;
-                if (want > 2f) want = 2f;
+                if (want < 1f) want = 1f; if (want > 2f) want = 2f;
                 float sc = want;
                 float fit = Math.Min((wa.Width - 16f) / W, (wa.Height - 16f) / H);
                 if (fit < sc) sc = fit;
                 string env = Environment.GetEnvironmentVariable("POWERPILOT_SCALE");
                 float ev;
-                if (!string.IsNullOrEmpty(env) && float.TryParse(env, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ev) && ev >= 0.5f && ev <= 2f) sc = ev;
-                if (sc < 0.5f) sc = 0.5f;
-                if (sc > 2f) sc = 2f;
+                if (!string.IsNullOrEmpty(env) && float.TryParse(env, NumberStyles.Float, CultureInfo.InvariantCulture, out ev) && ev >= 0.5f && ev <= 2f) sc = ev;
+                if (sc < 0.5f) sc = 0.5f; if (sc > 2f) sc = 2f;
                 _scale = sc;
             }
             catch { _scale = 1f; }
-            ClientSize = new Size((int)(W * _scale), (int)(H * _scale));
+            ClientSize = new Size((int)Math.Round(W * _scale), (int)Math.Round(H * _scale));
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             Text = "PowerPilot 性能控制台";
             BackColor = C.Bg;
             try { _ff = new FontFamily(_fam); } catch { _ff = new FontFamily("Microsoft YaHei"); }
-            fTitle = new Font(_ff, 15f, FontStyle.Bold);
-            fTag = new Font(_ff, 8.5f);
-            fSection = new Font(_ff, 9.5f, FontStyle.Bold);
-            fCardTitle = new Font(_ff, 12.5f, FontStyle.Bold);
-            fIcon = new Font(_ff, 13f, FontStyle.Bold);
-            fCardBody = new Font(_ff, 8.5f);
-            fCardWarn = new Font(_ff, 8f);
-            fRingVal = new Font(_ff, 9.5f, FontStyle.Bold);
-            fRingCap = new Font(_ff, 8f);
-            fBody = new Font(_ff, 9f);
-            fSmall = new Font(_ff, 8f);
-            fLog = new Font(_ff, 8f);
-            fBadge = new Font(_ff, 7.5f, FontStyle.Bold);
-            fPlc = new Font(_ff, 8.5f);
-            fProc = new Font(_ff, 8.5f);
-            fFanState = new Font(_ff, 11.5f, FontStyle.Bold);
-            fFanNote = new Font(_ff, 7.5f);
-            BuildModes();
+            L.En = Settings.GetInt("Lang", 0) == 1;
+            _smart = Settings.GetInt("Smart", 0) == 1;
+            LoadModes();
+            int px = Settings.GetInt("WinX", int.MinValue), py = Settings.GetInt("WinY", int.MinValue);
+            if (px != int.MinValue && py != int.MinValue)
+            {
+                Rectangle target = new Rectangle(px, py, Width, Height);
+                foreach (Screen sc2 in Screen.AllScreens) if (sc2.WorkingArea.IntersectsWith(target)) { Location = new Point(px, py); break; }
+            }
+            if (Location.IsEmpty || !IsOnScreen())
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (wa.Height - Height) / 2);
+            }
             for (int i = 0; i < 3; i++) _modeRects[i] = new Rectangle(24, 102 + i * 148, 312, 136);
+            _btnSmart = new Rectangle(W - 214, 12, 58, 28);
+            _btnEdit = new Rectangle(W - 150, 12, 58, 28);
             _btnMin = new Rectangle(W - 88, 12, 38, 28);
             _btnClose = new Rectangle(W - 46, 12, 38, 28);
+            _expRect = new Rectangle(RChart.X + 170, RChart.Y + 7, 58, 24);
+            _rrRect = new Rectangle(RFeat.X + 10, RFeat.Y + 136, RFeat.Width - 20, 26);
+            _brightTrack = new Rectangle(RFan.X + 92, RFan.Y + 143, 160, 6);
+            BuildFonts();
+            BuildStatic();
             _fanWheel = new FanWheel();
             _fanWheel.Location = new Point((int)((RFan.X + 14) * _scale), (int)((RFan.Y + 46) * _scale));
             _fanWheel.Size = new Size(Math.Max(24, (int)(72 * _scale)), Math.Max(24, (int)(72 * _scale)));
             Controls.Add(_fanWheel);
-            _fanWheel.Invalidate();
             try { using (GraphicsPath p = Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), 16f * _scale)) Region = new Region(p); } catch { }
             _pm.Refresh();
             _activeMode = ClassifyMode();
             LoadFeatures();
             _mon = new Monitor();
             _mon.Start();
-            ThreadPool.QueueUserWorkItem(delegate { _sys = SysInfo.Load(); try { BeginInvoke(new Action(delegate { Invalidate(); })); } catch { } });
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                SysInfo s = SysInfo.Load();
+                try { BeginInvoke(new Action(delegate { _sys = s; if (s.HasBrightness) _brightness = Brightness.Get(); BuildStatic(); Invalidate(); })); } catch { }
+            });
+            BuildTray();
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 1000;
             _timer.Tick += delegate { OnTick(); };
             _timer.Start();
-            Log("程序已启动");
+            Log(L.T("程序已启动", "Started"));
+            if (startHidden) { _trayHintShown = true; HideToTray(false); }
+        }
+        void BuildFonts()
+        {
+            fTitle = F(15f, FontStyle.Bold);
+            fTag = F(8.5f, FontStyle.Regular);
+            fSection = F(9.5f, FontStyle.Bold);
+            fCardTitle = F(12.5f, FontStyle.Bold);
+            fIcon = F(13f, FontStyle.Bold);
+            fCardBody = F(8.5f, FontStyle.Regular);
+            fCardWarn = F(8f, FontStyle.Regular);
+            fRingVal = F(9.5f, FontStyle.Bold);
+            fRingCap = F(8f, FontStyle.Regular);
+            fBody = F(9f, FontStyle.Regular);
+            fSmall = F(8f, FontStyle.Regular);
+            fLog = F(8f, FontStyle.Regular);
+            fBadge = F(7.5f, FontStyle.Bold);
+            fPlc = F(8.5f, FontStyle.Regular);
+            fProc = F(8.5f, FontStyle.Regular);
+            fFanState = F(11.5f, FontStyle.Bold);
+            fFanNote = F(7.5f, FontStyle.Regular);
+        }
+        void LoadModes()
+        {
+            _modes = new ModeDef[3];
+            _modes[0] = new ModeDef { Idx = 0, Icon = "性", Warn = L.T("持续高频，风扇会明显变响", "Full speed, fans get loud"), Min = 100, Max = 100, Boost = 2, Cool = 1, Overlay = PowerManager.OverlayPerf, Accent = C.Orange };
+            _modes[1] = new ModeDef { Idx = 1, Icon = "平", Warn = L.T("日常推荐", "Recommended"), Min = 5, Max = 100, Boost = 1, Cool = 0, Overlay = "", Accent = C.Blue };
+            _modes[2] = new ModeDef { Idx = 2, Icon = "节", Warn = L.T("续航优先，性能受限", "Battery first, limited performance"), Min = 5, Max = 55, Boost = 0, Cool = 0, Overlay = PowerManager.OverlaySave, Accent = C.Green };
+            for (int i = 0; i < 3; i++)
+            {
+                string s = Settings.GetStr("Mode" + i, "");
+                if (string.IsNullOrEmpty(s)) continue;
+                string[] p = s.Split(',');
+                int a, b, c, d;
+                if (p.Length == 4 && int.TryParse(p[0], out a) && int.TryParse(p[1], out b) && int.TryParse(p[2], out c) && int.TryParse(p[3], out d))
+                {
+                    _modes[i].Min = Math.Max(0, Math.Min(100, a)); _modes[i].Max = Math.Max(5, Math.Min(100, b));
+                    _modes[i].Boost = Math.Max(0, Math.Min(4, c)); _modes[i].Cool = Math.Max(0, Math.Min(1, d));
+                }
+            }
+        }
+        public static string ModeKey(int i) { return "Mode" + i; }
+        bool IsOnScreen()
+        {
+            Rectangle me = new Rectangle(Location, Size);
+            foreach (Screen s in Screen.AllScreens) if (s.WorkingArea.IntersectsWith(me)) return true;
+            return false;
         }
         void OnTick()
         {
@@ -859,48 +1171,186 @@ namespace PowerPilot
             if (_fanDuty < 0) _fanDuty = 0; else if (_fanDuty > 100) _fanDuty = 100;
             double dispDuty = m.FanRpmReal > 0 ? FanModel.RpmToDuty(m.FanRpmReal) : _fanDuty;
             _fanWheel.Duty = dispDuty;
-            Array.Copy(hCpu, 1, hCpu, 0, 59); hCpu[59] = Math.Max(0, Math.Min(100, m.CpuPct));
-            Array.Copy(hTemp, 1, hTemp, 0, 59); hTemp[59] = m.HasTemp ? Math.Max(0, Math.Min(100, m.TempC)) : 0;
-            Array.Copy(hFan, 1, hFan, 0, 59); hFan[59] = dispDuty;
-            Array.Copy(hGpu, 1, hGpu, 0, 59); hGpu[59] = Math.Max(0, Math.Min(100, m.GpuPct));
-            if (hCount < 60) hCount++;
-            if (WindowState != FormWindowState.Minimized) Invalidate();
+            if (_tick5++ % 5 == 0)
+            {
+                int old = _activeMode;
+                _pm.Refresh();
+                _activeMode = ClassifyMode();
+                if (old != _activeMode) { Log(L.T("检测到电源模式变化：", "Power mode changed: ") + L.ModeName(_activeMode)); }
+            }
+            bool onBatt = _sys != null && _sys.HasBattery && !m.OnAc;
+            if (m.HasTemp && m.TempC >= 85) { if (_hotSince == DateTime.MinValue) _hotSince = DateTime.Now; } else _hotSince = DateTime.MinValue;
+            if (m.HasTemp && m.TempC >= 85 && !_tempAlerted && (DateTime.Now - _hotSince).TotalSeconds >= 10)
+            {
+                _tempAlerted = true;
+                Balloon(L.T("温度过高", "High temperature"), L.T("CPU 热区温度已达 ", "CPU thermal zone is at ") + m.TempC.ToString("0", CultureInfo.InvariantCulture) + "°C" + (_smart ? L.T("，智能模式已降档", ", smart mode stepped down") : L.T("，建议切换到节能模式", ", consider Power Saver mode")));
+            }
+            if (m.HasTemp && m.TempC < 78) _tempAlerted = false;
+            if (m.CpuPct >= 97) { if (_cpuHotSince == DateTime.MinValue) _cpuHotSince = DateTime.Now; } else _cpuHotSince = DateTime.MinValue;
+            if (m.CpuPct >= 97 && !_cpuAlerted && (DateTime.Now - _cpuHotSince).TotalSeconds >= 30)
+            {
+                _cpuAlerted = true;
+                Balloon(L.T("CPU 持续满载", "CPU sustained load"), L.T("CPU 已连续 30 秒满载，Top1 进程：", "CPU at full load for 30s. Top process: ") + (m.Top.Count > 0 ? m.Top[0].Name : "--"));
+            }
+            if (m.CpuPct < 80) _cpuAlerted = false;
+            if (_smart && !_applying && DateTime.Now >= _smartHoldUntil && DateTime.Now >= _smartCooldownUntil)
+            {
+                int want = onBatt ? 2 : 0;
+                if (_hotSince != DateTime.MinValue && (DateTime.Now - _hotSince).TotalSeconds >= 10 && _activeMode < 2) want = Math.Min(2, _activeMode + 1);
+                if (want != _activeMode)
+                {
+                    ApplyMode(want, true);
+                    _smartCooldownUntil = DateTime.Now.AddSeconds(120);
+                }
+            }
+            if (_tray != null)
+            {
+                string t = "PowerPilot · CPU " + Fmt(m.CpuPct, "0") + "%" + (m.HasTemp ? " · " + Fmt(m.TempC, "0") + "°C" : "") + " · " + L.ModeName(_activeMode);
+                if (t.Length > 63) t = t.Substring(0, 63);
+                if (_tray.Text != t) _tray.Text = t;
+            }
+            if (_posDirty && WindowState == FormWindowState.Normal)
+            {
+                Settings.SetInt("WinX", Location.X); Settings.SetInt("WinY", Location.Y); _posDirty = false;
+            }
+            if (WindowState != FormWindowState.Minimized && Visible) Invalidate();
         }
-        void BuildModes()
+        int _tick5;
+        void BuildTray()
         {
-            _modes = new ModeDef[3];
-            _modes[0] = new ModeDef { Name = "性能模式", Icon = "性", LineA = "最小 100%  ·  最大 100%", LineB = "加速激进  ·  散热主动", Warn = "持续高频，风扇会明显变响", Min = 100, Max = 100, Boost = 2, Cool = 1, Overlay = PowerManager.OverlayPerf, Accent = C.Orange };
-            _modes[1] = new ModeDef { Name = "平衡模式", Icon = "平", LineA = "最小 5%  ·  最大 100%", LineB = "加速启用  ·  被动散热", Warn = "日常推荐", Min = 5, Max = 100, Boost = 1, Cool = 0, Overlay = "", Accent = C.Blue };
-            _modes[2] = new ModeDef { Name = "节能模式", Icon = "节", LineA = "最小 5%  ·  最大 55%", LineB = "加速关闭  ·  被动散热", Warn = "续航优先，性能受限", Min = 5, Max = 55, Boost = 0, Cool = 0, Overlay = PowerManager.OverlaySave, Accent = C.Green };
+            _tray = new NotifyIcon();
+            try { _tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            _tray.Text = "PowerPilot";
+            _tray.Visible = true;
+            _tray.DoubleClick += delegate { ShowFromTray(); };
+            System.Windows.Forms.ContextMenuStrip menu = new System.Windows.Forms.ContextMenuStrip();
+            menu.BackColor = C.Card; menu.ForeColor = C.Text;
+            menu.Opening += delegate
+            {
+                menu.Items.Clear();
+                for (int i = 0; i < 3; i++)
+                {
+                    int idx = i;
+                    ToolStripMenuItem it = new ToolStripMenuItem((_activeMode == i ? "● " : "○ ") + L.ModeName(i));
+                    it.Click += delegate { ShowFromTray(); ApplyMode(idx, false); };
+                    menu.Items.Add(it);
+                }
+                menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem sm = new ToolStripMenuItem(L.T("智能模式（电源→性能 / 电池→节能）", "Smart mode (AC→Performance / Battery→Power Saver)")) { Checked = _smart };
+                sm.Click += delegate { _smart = !_smart; Settings.SetInt("Smart", _smart ? 1 : 0); Log(L.T("智能模式已", "Smart mode ") + (_smart ? L.T("开启", "on") : L.T("关闭", "off"))); UpdateSmartTrayIcon(); Invalidate(); };
+                menu.Items.Add(sm);
+                ToolStripMenuItem lang = new ToolStripMenuItem(L.T("Language: English", "语言：中文"));
+                lang.Click += delegate
+                {
+                    L.En = !L.En; Settings.SetInt("Lang", L.En ? 1 : 0);
+                    LoadModes(); BuildFonts(); BuildStatic();
+                    _logs.Clear(); Log(L.T("语言已切换", "Language switched")); Invalidate();
+                    menu.Close();
+                };
+                menu.Items.Add(lang);
+                menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem autoItem = new ToolStripMenuItem(L.T("开机自启（静默到托盘）", "Start with Windows (silent)")) { Checked = Settings.AutoStart };
+                autoItem.Click += delegate { Settings.AutoStart = !Settings.AutoStart; Log((Settings.AutoStart ? L.T("已开启开机自启", "Autostart on") : L.T("已关闭开机自启", "Autostart off"))); menu.Close(); };
+                menu.Items.Add(autoItem);
+                ToolStripMenuItem show = new ToolStripMenuItem(L.T("显示主窗口", "Show window"));
+                show.Click += delegate { ShowFromTray(); };
+                menu.Items.Add(show);
+                ToolStripMenuItem quit = new ToolStripMenuItem(L.T("退出", "Exit"));
+                quit.Click += delegate { _exiting = true; Close(); };
+                menu.Items.Add(quit);
+            };
+            _tray.ContextMenuStrip = menu;
+            UpdateSmartTrayIcon();
         }
-        int ClassifyMode()
+        void UpdateSmartTrayIcon()
         {
-            if (_pm.Overlay == PowerManager.OverlayPerf) return 0;
-            if (_pm.Overlay == PowerManager.OverlaySave) return 2;
-            if (_pm.Min >= 80) return 0;
-            if (_pm.Max > 0 && _pm.Max <= 70) return 2;
-            return 1;
+            if (_tray == null) return;
+            string t = _smart ? L.T("PowerPilot · 智能模式已开启", "PowerPilot · Smart mode on") : "PowerPilot";
+            if (_tray.Text == "PowerPilot" || _tray.Text.StartsWith("PowerPilot · 智能模式") || _tray.Text.StartsWith("PowerPilot · Smart")) _tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
+        }
+        void Balloon(string title, string text)
+        {
+            try { if (_tray != null) { _tray.BalloonTipTitle = title; _tray.BalloonTipText = text; _tray.BalloonTipIcon = ToolTipIcon.Warning; _tray.ShowBalloonTip(6000); } } catch { }
+            Log(title);
+        }
+        void HideToTray(bool hint)
+        {
+            SavePos();
+            Hide();
+            if (hint && !_trayHintShown && _tray != null)
+            {
+                _trayHintShown = true;
+                _tray.BalloonTipTitle = "PowerPilot";
+                _tray.BalloonTipText = L.T("已最小化到托盘，双击托盘图标可恢复窗口", "Minimized to tray. Double-click the tray icon to restore.");
+                _tray.BalloonTipIcon = ToolTipIcon.Info;
+                _tray.ShowBalloonTip(4000);
+            }
+        }
+        void ShowFromTray()
+        {
+            Show(); WindowState = FormWindowState.Normal; ShowInTaskbar = true; Activate();
+        }
+        void SavePos() { if (WindowState == FormWindowState.Normal) { Settings.SetInt("WinX", Location.X); Settings.SetInt("WinY", Location.Y); _posDirty = false; } }
+        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); if (Visible && WindowState == FormWindowState.Normal) _posDirty = true; }
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToTray(true); return; }
+            base.OnFormClosing(e);
+        }
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            try
+            {
+                SavePos();
+                _timer.Stop(); _mon.Stop();
+                if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
+                if (_static != null) { _static.Dispose(); _static = null; }
+                foreach (SolidBrush b in _brCache.Values) b.Dispose(); _brCache.Clear();
+                foreach (Pen p in _pnCache.Values) p.Dispose(); _pnCache.Clear();
+                foreach (GraphicsPath gp in _pathCache.Values) gp.Dispose(); _pathCache.Clear();
+                if (_gradBrush != null) { _gradBrush.Dispose(); _gradBrush = null; }
+                if (_sfCenter != null) _sfCenter.Dispose();
+                foreach (Font f in new Font[] { fTitle, fTag, fSection, fCardTitle, fIcon, fCardBody, fCardWarn, fRingVal, fRingCap, fBody, fSmall, fLog, fBadge, fPlc, fProc, fFanState, fFanNote }) if (f != null) f.Dispose();
+            }
+            catch { }
+            base.OnFormClosed(e);
+        }
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x218)
+            {
+                try { _pm.Refresh(); _activeMode = ClassifyMode(); Invalidate(); } catch { }
+            }
+        }
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.D1)) { ApplyMode(0, false); return true; }
+            if (keyData == (Keys.Control | Keys.D2)) { ApplyMode(1, false); return true; }
+            if (keyData == (Keys.Control | Keys.D3)) { ApplyMode(2, false); return true; }
+            if (keyData == Keys.Escape) { HideToTray(false); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
         void Log(string s)
         {
             _logs.Insert(0, DateTime.Now.ToString("HH:mm") + "  " + s);
             if (_logs.Count > 4) _logs.RemoveAt(_logs.Count - 1);
         }
-        static int RegGetInt(RegistryKey root, string path, string name, int def)
+        static int RegGetInt(string path, string name, int def)
         {
-            try { using (RegistryKey k = root.OpenSubKey(path)) { if (k != null) { object v = k.GetValue(name); if (v != null) return Convert.ToInt32(v); } } } catch { }
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(path)) { if (k != null) { object v = k.GetValue(name); if (v != null) return Convert.ToInt32(v); } } } catch { }
             return def;
         }
-        static string RegGetStr(RegistryKey root, string path, string name, string def)
+        static string RegGetStr(string path, string name, string def)
         {
-            try { using (RegistryKey k = root.OpenSubKey(path)) { if (k != null) { object v = k.GetValue(name); if (v != null) return v.ToString(); } } } catch { }
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(path)) { if (k != null) { object v = k.GetValue(name); if (v != null) return v.ToString(); } } } catch { }
             return def;
         }
         void LoadFeatures()
         {
-            _gameMode = RegGetInt(Registry.CurrentUser, @"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1) != 0;
-            _transparency = RegGetInt(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) != 0;
-            _anim = RegGetStr(Registry.CurrentUser, @"Control Panel\Desktop\WindowMetrics", "MinAnimate", "1") != "0";
+            _gameMode = RegGetInt(@"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1) != 0;
+            _transparency = RegGetInt(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) != 0;
+            _anim = RegGetStr(@"Control Panel\Desktop\WindowMetrics", "MinAnimate", "1") != "0";
         }
         bool ToggleFeature(int i)
         {
@@ -911,7 +1361,7 @@ namespace PowerPilot
                     _gameMode = !_gameMode;
                     using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\GameBar"))
                         k.SetValue("AutoGameModeEnabled", _gameMode ? 1 : 0, RegistryValueKind.DWord);
-                    Log((_gameMode ? "开启" : "关闭") + " 游戏模式");
+                    Log((_gameMode ? L.T("开启 ", "On: ") : L.T("关闭 ", "Off: ")) + L.T("游戏模式", "Game Mode"));
                 }
                 else if (i == 1)
                 {
@@ -920,118 +1370,205 @@ namespace PowerPilot
                         k.SetValue("EnableTransparency", _transparency ? 1 : 0, RegistryValueKind.DWord);
                     IntPtr res;
                     Native.SendMessageTimeout(new IntPtr(0xffff), 0x001A, IntPtr.Zero, "ImmersiveColorSet", 2, 300, out res);
-                    Log((_transparency ? "开启" : "关闭") + " 透明效果");
+                    Log((_transparency ? L.T("开启 ", "On: ") : L.T("关闭 ", "Off: ")) + L.T("透明效果", "Transparency"));
                 }
                 else
                 {
                     _anim = !_anim;
                     using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Control Panel\Desktop\WindowMetrics"))
                         k.SetValue("MinAnimate", _anim ? "1" : "0", RegistryValueKind.String);
-                    Log((_anim ? "开启" : "关闭") + " 窗口动画（重登生效）");
+                    Log((_anim ? L.T("开启 ", "On: ") : L.T("关闭 ", "Off: ")) + L.T("窗口动画（重登生效）", "Window animation (re-login)"));
                 }
                 return true;
             }
             catch (Exception ex)
             {
-                Log("写入失败：" + ex.GetType().Name);
+                Log(L.T("写入失败：", "Write failed: ") + ex.GetType().Name);
                 LoadFeatures();
                 return false;
             }
         }
+        Rectangle S(Rectangle r) { return new Rectangle((int)Math.Round(r.X * _scale), (int)Math.Round(r.Y * _scale), (int)Math.Round(r.Width * _scale), (int)Math.Round(r.Height * _scale)); }
         Point ToLogical(Point p)
         {
-            if (_scale >= 0.999f) return p;
+            if (_scale >= 0.999f && _scale <= 1.001f) return p;
             return new Point((int)(p.X / _scale), (int)(p.Y / _scale));
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             Point pt = ToLogical(e.Location);
-            int hm = -1, ht = -1; bool hmin = _btnMin.Contains(pt), hclose = _btnClose.Contains(pt);
+            int hm = -1, ht = -1, hp = -1; bool hmin = _btnMin.Contains(pt), hclose = _btnClose.Contains(pt);
+            bool hsmart = _btnSmart.Contains(pt), hedit = _btnEdit.Contains(pt), hexp = _expRect.Contains(pt), hrr = _rrRect.Contains(pt);
             for (int i = 0; i < 3; i++) if (_modeRects[i].Contains(pt)) hm = i;
             for (int i = 0; i < 3; i++) if (_togRects[i].Contains(pt)) ht = i;
-            if (hm != _hoverMode || ht != _hoverTog || hmin != _hoverMin || hclose != _hoverClose)
+            if (!_brightDragging) for (int i = 0; i < 5; i++) if (_procRects[i].Contains(pt)) hp = i;
+            if (hm != _hoverMode || ht != _hoverTog || hmin != _hoverMin || hclose != _hoverClose || hp != _hoverProc
+                || hsmart != _hoverSmart || hedit != _hoverEdit || hexp != _hoverExp || hrr != _hoverRr)
             {
-                _hoverMode = hm; _hoverTog = ht; _hoverMin = hmin; _hoverClose = hclose;
-                Cursor = (hm >= 0 || ht >= 0 || hmin || hclose) ? Cursors.Hand : Cursors.Default;
+                _hoverMode = hm; _hoverTog = ht; _hoverMin = hmin; _hoverClose = hclose; _hoverProc = hp;
+                _hoverSmart = hsmart; _hoverEdit = hedit; _hoverExp = hexp; _hoverRr = hrr;
+                Cursor = (hm >= 0 || ht >= 0 || hmin || hclose || hp >= 0 || hsmart || hedit || hexp || hrr) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
+            }
+            if (_brightDragging)
+            {
+                int v = BrightFromX(pt.X);
+                if (v != _brightness) { _brightness = v; Invalidate(); }
             }
         }
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_hoverMode != -1 || _hoverTog != -1 || _hoverMin || _hoverClose)
-            { _hoverMode = -1; _hoverTog = -1; _hoverMin = false; _hoverClose = false; Invalidate(); }
+            if (_hoverMode != -1 || _hoverTog != -1 || _hoverMin || _hoverClose || _hoverProc != -1 || _hoverSmart || _hoverEdit || _hoverExp || _hoverRr)
+            {
+                _hoverMode = -1; _hoverTog = -1; _hoverMin = false; _hoverClose = false; _hoverProc = -1; _hoverSmart = false; _hoverEdit = false; _hoverExp = false; _hoverRr = false; Invalidate();
+            }
+        }
+        int BrightFromX(int logicalX)
+        {
+            int v = (int)Math.Round((logicalX - _brightTrack.X) * 100.0 / Math.Max(1, _brightTrack.Width));
+            return v < 0 ? 0 : (v > 100 ? 100 : v);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
             Point pt = ToLogical(e.Location);
-            if (_btnClose.Contains(pt)) { Close(); return; }
-            if (_btnMin.Contains(pt)) { WindowState = FormWindowState.Minimized; return; }
-            for (int i = 0; i < 3; i++)
+            if (e.Button == MouseButtons.Right)
             {
-                if (_modeRects[i].Contains(pt)) { ApplyMode(i); return; }
+                for (int i = 0; i < 5; i++) if (_procRects[i].Contains(pt)) { ShowProcMenu(i); return; }
+                return;
             }
-            for (int i = 0; i < 3; i++)
+            if (e.Button != MouseButtons.Left) return;
+            if (_btnClose.Contains(pt)) { HideToTray(true); return; }
+            if (_btnMin.Contains(pt)) { HideToTray(false); return; }
+            if (_btnSmart.Contains(pt))
             {
-                if (_togRects[i].Contains(pt)) { ToggleFeature(i); Invalidate(); return; }
+                _smart = !_smart; Settings.SetInt("Smart", _smart ? 1 : 0);
+                Log(L.T("智能模式已", "Smart mode ") + (_smart ? L.T("开启", "on") : L.T("关闭", "off")));
+                UpdateSmartTrayIcon(); Invalidate(); return;
             }
-            if (pt.Y < 60)
+            if (_btnEdit.Contains(pt)) { ShowModeEditor(); return; }
+            if (_expRect.Contains(pt)) { ExportCsv(); return; }
+            if (_rrRect.Contains(pt)) { CycleRefreshRate(); return; }
+            Rectangle bhit = new Rectangle(_brightTrack.X - 6, _brightTrack.Y - 10, _brightTrack.Width + 12, _brightTrack.Height + 20);
+            if (_brightness >= 0 && bhit.Contains(pt)) { _brightDragging = true; _brightness = BrightFromX(pt.X); Invalidate(); return; }
+            for (int i = 0; i < 3; i++) if (_modeRects[i].Contains(pt)) { ApplyMode(i, false); return; }
+            for (int i = 0; i < 3; i++) if (_togRects[i].Contains(pt)) { ToggleFeature(i); Invalidate(); return; }
+            if (pt.Y < 60) { Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero); }
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_brightDragging)
             {
-                Native.ReleaseCapture();
-                Native.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+                _brightDragging = false;
+                ThreadPool.QueueUserWorkItem(delegate { try { Brightness.Set(_brightness); } catch { } });
             }
         }
-        void ApplyMode(int idx)
+        void ShowProcMenu(int row)
         {
-            if (_applying) return;
-            _applying = true;
-            ModeDef m = _modes[idx];
-            Log("正在切换 " + m.Name + " …");
+            Metrics m = Monitor.Current;
+            if (m.Top == null || row >= m.Top.Count) return;
+            ProcInfo p = m.Top[row];
+            System.Windows.Forms.ContextMenuStrip menu = new System.Windows.Forms.ContextMenuStrip();
+            menu.BackColor = C.Card; menu.ForeColor = C.Text;
+            string pids = p.Pids.Count > 0 ? string.Join(",", p.Pids.ConvertAll(x => x.ToString()).ToArray()) : "";
+            ToolStripMenuItem it = new ToolStripMenuItem(L.T("结束进程 ", "End process ") + p.Name + (pids != "" ? " (" + pids + ")" : ""));
+            it.Click += delegate
+            {
+                int n = 0;
+                foreach (int pid in p.Pids) { try { Process p2 = Process.GetProcessById(pid); p2.Kill(); p2.Dispose(); n++; } catch { } }
+                Log(L.T("已结束 ", "Ended ") + p.Name + L.T("（", " (") + n + L.T(" 个进程）", " processes)"));
+                Invalidate();
+            };
+            menu.Items.Add(it);
+            menu.Show(this, PointToScreen(new Point((int)(_procRects[row].X * _scale), (int)(_procRects[row].Y * _scale))));
+        }
+        void CycleRefreshRate()
+        {
+            List<int> list = RefreshRate.Available();
+            if (list.Count <= 1) { Log(L.T("当前分辨率仅支持 ", "Only refresh rate supported at this resolution: ") + (list.Count > 0 ? list[0] + "Hz" : "--")); Invalidate(); return; }
+            int cur = RefreshRate.Current();
+            int next = list[0];
+            foreach (int h in list) if (h > cur) { next = h; break; }
+            if (next == cur) next = list[0];
+            int r = RefreshRate.Set(next);
+            Log(r == 0 ? L.T("刷新率已切换为 ", "Refresh rate set to ") + next + "Hz" : L.T("刷新率切换失败（", "Refresh rate change failed (") + r + ")");
+            _sys = null; ThreadPool.QueueUserWorkItem(delegate { SysInfo s = SysInfo.Load(); try { BeginInvoke(new Action(delegate { _sys = s; BuildStatic(); Invalidate(); })); } catch { } });
             Invalidate();
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string err = "";
-                bool ok = false;
-                try { _pm.Apply(m); ok = true; }
-                catch (Exception ex) { err = ex.Message; }
-                try
-                {
-                    BeginInvoke(new Action(delegate
-                    {
-                        _applying = false;
-                        if (ok)
-                        {
-                            _activeMode = idx;
-                            string extra = "";
-                            if (!string.IsNullOrEmpty(m.Overlay) && !_pm.OverlayApplied) extra = "（叠加层需管理员）";
-                            Log("切换为 " + m.Name + extra);
-                        }
-                        else Log("切换失败：" + err);
-                        Invalidate();
-                    }));
-                }
-                catch { _applying = false; }
-            });
         }
-        protected override void OnFormClosed(FormClosedEventArgs e)
+        void ExportCsv()
         {
-            try
+            using (SaveFileDialog dlg = new SaveFileDialog())
             {
-                _timer.Stop(); _mon.Stop();
-                if (_backG != null) { _backG.Dispose(); _backG = null; }
-                if (_back != null) { _back.Dispose(); _back = null; }
-                foreach (SolidBrush b in _brCache.Values) b.Dispose(); _brCache.Clear();
-                foreach (Pen p in _pnCache.Values) p.Dispose(); _pnCache.Clear();
-                foreach (GraphicsPath gp in _pathCache.Values) gp.Dispose(); _pathCache.Clear();
-                if (_gradBrush != null) { _gradBrush.Dispose(); _gradBrush = null; }
-                if (_sfCenter != null) { _sfCenter.Dispose(); }
-                foreach (Font f in new Font[] { fTitle, fTag, fSection, fCardTitle, fIcon, fCardBody, fCardWarn, fRingVal, fRingCap, fBody, fSmall, fLog, fBadge, fPlc, fProc, fFanState, fFanNote }) if (f != null) f.Dispose();
+                dlg.Filter = "CSV 文件|*.csv"; dlg.FileName = "PowerPilot_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".csv";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("time,cpu_pct,temp_c,mem_pct,fan_pct,gpu_pct,disk_pct");
+                lock (Monitor.HCpu)
+                {
+                    int n = Monitor.HCount;
+                    DateTime t = Monitor.HLast;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int idx = Monitor.HistLen - n + i;
+                        double fan = Monitor.HFan[idx]; if (fan < 0) fan = 0;
+                        sb.AppendLine(t.AddSeconds(i - (n - 1)).ToString("HH:mm:ss") + "," + Fmt(Monitor.HCpu[idx], "0.0") + "," + Fmt(Monitor.HTemp[idx], "0.0") + "," + Fmt(Monitor.HMem[idx], "0.0") + "," + Fmt(fan, "0") + "," + Fmt(Monitor.HGpu[idx], "0.0") + "," + Fmt(Monitor.HDisk[idx], "0.0"));
+                    }
+                }
+                try { File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true)); Log(L.T("已导出曲线数据：", "Exported history: ") + Path.GetFileName(dlg.FileName)); }
+                catch (Exception ex) { Log(L.T("导出失败：", "Export failed: ") + ex.Message); }
             }
-            catch { }
-            base.OnFormClosed(e);
+            Invalidate();
+        }
+        void ShowModeEditor()
+        {
+            using (ModeEditForm f = new ModeEditForm(_modes))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                for (int i = 0; i < 3; i++)
+                    Settings.SetStr(ModeKey(i), _modes[i].Min + "," + _modes[i].Max + "," + _modes[i].Boost + "," + _modes[i].Cool);
+                Log(L.T("自定义模式参数已保存", "Custom mode parameters saved"));
+                Invalidate();
+            }
+        }
+        void ApplyMode(int idx, bool bySmart)
+        {
+            if (_applying || idx < 0 || idx > 2) return;
+            _applying = true; _applyingIdx = idx;
+            ModeDef m = _modes[idx];
+            if (!bySmart)
+            {
+                Log(L.T("正在切换 ", "Switching to ") + m.Name + L.T(" …", "…"));
+                if (_smart) _smartHoldUntil = DateTime.Now.AddMinutes(10);
+            }
+            else Log(L.T("智能模式：切换 ", "Smart: switching to ") + m.Name);
+            Invalidate(); Update();
+            string err = null;
+            _sw.Reset(); _sw.Start();
+            try { err = _pm.Apply(m); } catch (Exception ex) { err = ex.Message; }
+            _sw.Stop();
+            _applying = false; _applyingIdx = -1;
+            if (err == null || err == "")
+            {
+                _activeMode = idx;
+                string extra = "";
+                if (!string.IsNullOrEmpty(m.Overlay) && !_pm.OverlayApplied) extra = L.T(" · 叠加层需管理员", " · overlay needs admin");
+                if (!_pm.CoolSupported) extra += L.T(" · 无散热策略项", " · no cooling policy");
+                Log(L.T("切换为 ", "Switched to ") + m.Name + " · " + _sw.ElapsedMilliseconds + "ms" + extra);
+            }
+            else Log(L.T("切换失败：", "Switch failed: ") + err);
+            Invalidate();
+        }
+        readonly Stopwatch _sw = new Stopwatch();
+        int ClassifyMode()
+        {
+            if (_pm.Overlay == PowerManager.OverlayPerf) return 0;
+            if (_pm.Overlay == PowerManager.OverlaySave) return 2;
+            if (_pm.Min >= 80) return 0;
+            if (_pm.Max > 0 && _pm.Max <= 70) return 2;
+            return 1;
         }
         static GraphicsPath Round(RectangleF r, float rad)
         {
@@ -1049,20 +1586,19 @@ namespace PowerPilot
         }
         static Color Mix(Color a, Color b, double t)
         {
-            return Color.FromArgb(
-                (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
         }
         void T(Graphics g, string s, Font f, Color c, float x, float y)
         {
-            TextRenderer.DrawText(g, s, f, new Point((int)x, (int)y), c, TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, s, f, new Point((int)Math.Round(x * _scale), (int)Math.Round(y * _scale)), c, TextFormatFlags.NoPadding);
         }
         void TR(Graphics g, string s, Font f, Color c, Rectangle r)
         {
-            TextRenderer.DrawText(g, s, f, r, c, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, s, f, S(r), c, TextFormatFlags.NoPadding | TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
         void TC(Graphics g, string s, Font f, Color c, Rectangle r)
         {
-            TextRenderer.DrawText(g, s, f, r, c, TextFormatFlags.NoPadding | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, s, f, S(r), c, TextFormatFlags.NoPadding | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
         void Card(Graphics g, Rectangle r, float rad)
         {
@@ -1070,26 +1606,121 @@ namespace PowerPilot
             g.FillPath(Br(C.Card), p);
             g.DrawPath(Pn(C.Border, 1f), p);
         }
-        static string Fmt(double v, string fmt) { return v.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture); }
+        static string Fmt(double v, string fmt) { return v.ToString(fmt, CultureInfo.InvariantCulture); }
+        void BuildStatic()
+        {
+            if (_static != null) _static.Dispose();
+            _static = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(_static))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.ScaleTransform(_scale, _scale);
+                RenderStatic(g);
+            }
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (_scale >= 0.999f && _scale <= 1.001f) { Render(e.Graphics); return; }
-            if (_back == null) _back = new Bitmap(W, H);
-            if (_backG == null) _backG = Graphics.FromImage(_back);
-            Render(_backG);
-            Graphics g = e.Graphics;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.CompositingQuality = CompositingQuality.HighQuality;
-            g.DrawImage(_back, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), new Rectangle(0, 0, W, H), GraphicsUnit.Pixel);
+            if (_static != null) e.Graphics.DrawImageUnscaled(_static, 0, 0);
+            else e.Graphics.Clear(C.Bg);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            e.Graphics.ScaleTransform(_scale, _scale);
+            Render(e.Graphics);
         }
-        void Render(Graphics g)
+        void RenderStatic(Graphics g)
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(C.Bg);
             if (_gradBrush == null) _gradBrush = new LinearGradientBrush(new Rectangle(0, 0, W, 150), Color.FromArgb(26, 33, 47), C.Bg, 90f);
             g.FillRectangle(_gradBrush, 0, 0, W, 150);
+            if (_legendW[0] == 0)
+            {
+                string[] names = { "CPU", L.T("温度", "Temp"), L.T("风扇", "Fan"), "GPU" };
+                for (int i = 0; i < 4; i++) _legendW[i] = TextRenderer.MeasureText(g, names[i], fSmall, new Size(200, 20), TextFormatFlags.NoPadding).Width;
+            }
+            _titleW = TextRenderer.MeasureText(g, "PowerPilot", fTitle, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+            T(g, "PowerPilot", fTitle, C.Text, 26, 14);
+            T(g, L.T("性能控制台", "Console"), fTitle, C.Blue, 26 + _titleW + 10, 14);
+            T(g, L.T("一键切换电源模式 · 硬件状态实时监控 · Ctrl+1/2/3 快捷切换", "One-click power modes · Live hardware monitor · Ctrl+1/2/3"), fTag, C.TextDim, 28, 44);
+            g.DrawPath(Pn(_hoverSmart ? C.BorderLight : C.Border, 1f), RPath(_btnSmart, 8f));
+            g.DrawPath(Pn(_hoverEdit ? C.BorderLight : C.Border, 1f), RPath(_btnEdit, 8f));
+            TC(g, L.T("自定义", "Custom"), fBadge, C.TextSoft, _btnEdit);
+            g.DrawPath(Pn(C.Border, 1f), RPath(_btnMin, 8f));
+            g.DrawPath(Pn(C.Border, 1f), RPath(_btnClose, 8f));
+            g.FillRectangle(Br(C.TextDim), _btnMin.X + 14, _btnMin.Y + 13, 11, 1.6f);
+            Pen penClose = Pn(C.TextDim, 1.5f);
+            g.DrawLine(penClose, _btnClose.X + 14, _btnClose.Y + 9, _btnClose.X + 24, _btnClose.Y + 19);
+            g.DrawLine(penClose, _btnClose.X + 24, _btnClose.Y + 9, _btnClose.X + 14, _btnClose.Y + 19);
+            T(g, L.T("运行模式", "POWER MODE"), fSection, C.TextSoft, 26, 78);
+            T(g, L.T("点击卡片立即生效", "Click a card to apply"), fSmall, C.TextDim, 250, 80);
+            T(g, L.T("操作日志", "LOG"), fSection, C.TextSoft, 26, 742);
+            for (int i = 0; i < 3; i++) { Card(g, _modeRects[i], 14f); }
+            Card(g, RFan, 14f);
+            Card(g, RChart, 14f);
+            Card(g, RInfo, 14f);
+            Card(g, RFeat, 14f);
+            Card(g, RProc, 14f);
+            T(g, L.T("风扇与散热", "FAN & COOLING"), fSection, C.TextSoft, RFan.X + 16, RFan.Y + 13);
+            T(g, L.T("实时曲线 · 最近 60 秒", "LIVE CHART · LAST 60s"), fSection, C.TextSoft, RChart.X + 16, RChart.Y + 12);
+            T(g, L.T("硬件与系统", "HARDWARE & SYSTEM"), fSection, C.TextSoft, RInfo.X + 16, RInfo.Y + 13);
+            T(g, L.T("功能开关与电源参数", "FEATURES & POWER"), fSection, C.TextSoft, RFeat.X + 16, RFeat.Y + 13);
+            T(g, L.T("实时资源占用  Top 5 进程", "TOP 5 PROCESSES"), fSection, C.TextSoft, RProc.X + 16, RProc.Y + 12);
+            TR(g, L.T("每 3 秒采样 · 右键结束进程", "Sampled every 3s · Right-click to end"), fSmall, C.TextDim, new Rectangle(RProc.Right - 190, RProc.Y + 12, 174, 20));
+            TC(g, L.T("导出CSV", "Export CSV"), fSmall, _hoverExp ? C.Blue : C.TextDim, _expRect);
+            {
+                string[] names = { "CPU", L.T("温度", "Temp"), L.T("风扇", "Fan"), "GPU" };
+                Color[] cols = { C.Blue, C.Orange, C.Violet, C.Pink };
+                float lx = RChart.Right - 16;
+                for (int i = 3; i >= 0; i--)
+                {
+                    lx -= _legendW[i];
+                    T(g, names[i], fSmall, C.TextDim, lx, RChart.Y + 15);
+                    lx -= 16;
+                    g.DrawLine(Pn(cols[i], 2.2f), lx, RChart.Y + 24, lx + 12, RChart.Y + 24);
+                    lx -= 12;
+                }
+                Rectangle pr = ChartPlot();
+                Pen gp = Pn(Color.FromArgb(30, 38, 52), 1f);
+                for (int i = 0; i <= 4; i++)
+                {
+                    float yy = (float)Math.Round(pr.Y + pr.Height * i / 4f) + 0.5f;
+                    g.DrawLine(gp, pr.X, yy, pr.Right, yy);
+                    TC(g, (100 - i * 25).ToString(), fRingCap, C.TextDim, new Rectangle(RChart.X + 2, (int)yy - 10, 36, 20));
+                }
+                T(g, L.T("60 秒前", "60s ago"), fRingCap, C.TextDim, pr.X, pr.Bottom + 5);
+                TR(g, L.T("现在", "now"), fRingCap, C.TextDim, new Rectangle(pr.Right - 50, pr.Bottom + 2, 50, 18));
+            }
+            {
+                float cy = 148f, r = 40f, stroke = 7f, cellW = 656f / 6f;
+                string[] caps = { L.T("CPU 使用率", "CPU usage"), L.T("CPU 频率", "CPU clock"), L.T("CPU 温度", "CPU temp"), L.T("内存占用", "Memory"), L.T("GPU 使用率", "GPU usage"), L.T("磁盘活动", "Disk") };
+                for (int i = 0; i < 6; i++)
+                {
+                    float cx = 360f + cellW * i + cellW / 2f;
+                    g.DrawEllipse(Pn(C.Track, stroke), cx - r, cy - r, r * 2, r * 2);
+                    TC(g, caps[i], fRingCap, C.TextDim, new Rectangle((int)(cx - 52), (int)(cy + r + 8), 104, 20));
+                }
+            }
+            {
+                string[] labels = { L.T("机型", "Model"), L.T("处理器", "CPU"), L.T("显卡", "GPU"), L.T("内存", "RAM"), L.T("电池", "Battery"), L.T("屏幕", "Display"), L.T("网络", "Network"), L.T("运行时长", "Uptime") };
+                int y = RInfo.Y + 46;
+                for (int i = 0; i < 8; i++) { T(g, labels[i], fBody, C.TextDim, RInfo.X + 16, y); y += 25; }
+            }
+            {
+                string[] names = { L.T("游戏模式", "Game Mode"), L.T("透明效果", "Transparency"), L.T("窗口动画", "Animation") };
+                int y0 = RFeat.Y + 42;
+                for (int i = 0; i < 3; i++) { T(g, names[i], fBody, C.Text, RFeat.X + 16, y0 + i * 30 + 2); }
+                g.DrawLine(Pn(C.Border, 1f), RFeat.X + 16, y0 + 94, RFeat.Right - 16, y0 + 94);
+                T(g, L.T("屏幕刷新率", "Refresh rate"), fBody, C.Text, RFeat.X + 16, RFeat.Y + 142);
+                T(g, L.T("当前生效参数", "ACTIVE POWER SETTINGS"), fSmall, C.TextDim, RFeat.X + 16, RFeat.Y + 168);
+                string[] pl = { L.T("最小 / 最大处理器状态", "Min / Max processor state"), L.T("加速模式 · 散热方式", "Boost · Cooling"), L.T("Windows 电源模式", "Windows power mode") };
+                for (int i = 0; i < 3; i++) T(g, pl[i], fSmall, C.TextDim, RFeat.X + 16, RFeat.Y + 186 + i * 18);
+                if (_brightness >= 0) T(g, L.T("屏幕亮度", "Brightness"), fSmall, C.TextDim, RFan.X + 16, RFan.Y + 136);
+            }
+        }
+        Rectangle ChartPlot() { return new Rectangle(RChart.X + 44, RChart.Y + 46, RChart.Width - 62, RChart.Height - 72); }
+        int _titleW = -1;
+        void Render(Graphics g)
+        {
             Metrics m = Monitor.Current;
             SysInfo sys = _sys;
             double[] target = _target;
@@ -1099,142 +1730,113 @@ namespace PowerPilot
             target[3] = m.MemPct;
             target[4] = m.GpuPct;
             target[5] = m.DiskPct;
-            for (int i = 0; i < 6; i++)
-            {
-                if (!_dispInit) _disp[i] = target[i];
-                else _disp[i] += (target[i] - _disp[i]) * 0.35;
-            }
+            for (int i = 0; i < 6; i++) { if (!_dispInit) _disp[i] = target[i]; else _disp[i] += (target[i] - _disp[i]) * 0.35; }
             _dispInit = true;
-            DrawHeader(g);
+            DrawHeaderDynamic(g);
             DrawModes(g);
             DrawFanCard(g, m);
-            DrawGauges(g, m, sys);
+            DrawGauges(g, m);
             DrawChart(g);
             DrawInfo(g, m, sys);
             DrawFeatures(g, sys != null && sys.HasBattery);
             DrawProcs(g, m);
         }
+        void DrawHeaderDynamic(Graphics g)
+        {
+            if (_hoverMin) g.FillPath(Br(C.CardHover), RPath(_btnMin, 8f));
+            if (_hoverClose) g.FillPath(Br(Color.FromArgb(232, 17, 35)), RPath(_btnClose, 8f));
+            if (_hoverClose)
+            {
+                Pen pc = Pn(Color.White, 1.5f);
+                g.DrawLine(pc, _btnClose.X + 14, _btnClose.Y + 9, _btnClose.X + 24, _btnClose.Y + 19);
+                g.DrawLine(pc, _btnClose.X + 24, _btnClose.Y + 9, _btnClose.X + 14, _btnClose.Y + 19);
+            }
+            if (_hoverSmart || _smart) g.FillPath(Br(_smart ? Color.FromArgb(60, C.Violet) : C.CardHover), RPath(_btnSmart, 8f));
+            g.FillEllipse(Br(_smart ? C.Violet : C.TextDim), _btnSmart.X + 12, _btnSmart.Y + 12, 5, 5);
+            TC(g, L.T("智能", "Smart"), fBadge, _smart ? C.Violet : C.TextSoft, new Rectangle(_btnSmart.X + 10, _btnSmart.Y, _btnSmart.Width - 8, _btnSmart.Height));
+        }
         void DrawFanCard(Graphics g, Metrics m)
         {
-            Card(g, RFan, 14f);
-            T(g, "风扇与散热", fSection, C.TextSoft, RFan.X + 16, RFan.Y + 13);
             bool real = m.FanRpmReal > 0;
             double duty = real ? FanModel.RpmToDuty(m.FanRpmReal) : _fanDuty;
             Color sc = FanModel.StateColor(duty);
             Rectangle bg = new Rectangle(RFan.Right - 58, RFan.Y + 12, 42, 19);
             g.FillPath(Br(Color.FromArgb(44, real ? C.Green : C.Amber)), RPath(bg, 9.5f));
-            TC(g, real ? "实测" : "估算", fBadge, real ? C.Green : C.Amber, bg);
+            TC(g, real ? L.T("实测", "Real") : L.T("估算", "Est."), fBadge, real ? C.Green : C.Amber, bg);
             int tx = RFan.X + 98;
             T(g, FanModel.StateName(duty), fFanState, sc, tx, RFan.Y + 42);
-            string rpmTxt = real ? ("实测转速  " + m.FanRpmReal.ToString() + " RPM") : ("估算转速 ≈ " + FanModel.Rpm(duty).ToString("0") + " RPM");
+            string rpmTxt = real ? (L.T("实测转速  ", "Measured  ") + m.FanRpmReal.ToString() + " RPM") : (L.T("估算转速 ≈ ", "Estimated ≈ ") + FanModel.Rpm(duty).ToString("0", CultureInfo.InvariantCulture) + " RPM");
             T(g, rpmTxt, fBody, C.Text, tx, RFan.Y + 70);
-            T(g, "相对风量  " + duty.ToString("0") + "%", fSmall, C.TextDim, tx, RFan.Y + 92);
+            T(g, L.T("相对风量  ", "Airflow  ") + Fmt(duty, "0") + "%", fSmall, C.TextDim, tx, RFan.Y + 92);
             Rectangle bar = new Rectangle(tx, RFan.Y + 115, 196, 6);
             g.FillPath(Br(C.Track), RPath(bar, 3f));
             if (duty > 1)
             {
                 int bw = Math.Max(6, (int)(bar.Width * duty / 100.0));
-                Rectangle fill = new Rectangle(bar.X, bar.Y, bw, bar.Height);
-                using (GraphicsPath p = Round(fill, 3f))
-                    g.FillPath(Br(sc), p);
+                using (GraphicsPath p = Round(new Rectangle(bar.X, bar.Y, bw, bar.Height), 3f)) g.FillPath(Br(sc), p);
             }
             string foot;
             if (real)
             {
                 string src = m.FanRpmSource == FanReader.SrcLibre ? "LibreHardwareMonitor" : (m.FanRpmSource == FanReader.SrcOhm ? "OpenHardwareMonitor" : m.FanRpmSource);
-                foot = "来源 " + src;
+                foot = L.T("来源 ", "Source ") + src;
             }
             else
             {
-                string cool = _pm.Cool == 1 ? "主动" : (_pm.Cool == 0 ? "被动" : "默认");
-                string temp = m.HasTemp ? m.TempC.ToString("0") + "℃" : "--";
-                foot = "热区 " + temp + " · 策略 " + cool + " · 临界 110℃";
+                string cool = _pm.Cool == 1 ? L.T("主动", "Active") : (_pm.Cool == 0 ? L.T("被动", "Passive") : L.T("默认", "Default"));
+                string temp = m.HasTemp ? Fmt(m.TempC, "0") + "℃" : "--";
+                foot = L.T("热区 ", "Zone ") + temp + L.T(" · 策略 ", " · Policy ") + cool + L.T(" · 临界 110℃", " · Critical 110°C");
             }
-            T(g, foot, fFanNote, C.TextDim, RFan.X + 16, RFan.Y + 140);
+            T(g, foot, fFanNote, C.TextDim, RFan.X + 16, RFan.Y + 160);
+            if (_brightness >= 0)
+            {
+                g.FillPath(Br(C.Track), RPath(_brightTrack, 3f));
+                int bw = (int)Math.Round(_brightTrack.Width * _brightness / 100.0);
+                if (bw > 2) using (GraphicsPath p = Round(new Rectangle(_brightTrack.X, _brightTrack.Y, bw, _brightTrack.Height), 3f)) g.FillPath(Br(C.Amber), p);
+                float kx = _brightTrack.X + bw;
+                g.FillEllipse(Br(C.Text), kx - 5, _brightTrack.Y - 2, 10, 10);
+                TR(g, _brightness + "%", fSmall, C.TextSoft, new Rectangle(RFan.X + 254, RFan.Y + 131, 42, 22));
+            }
         }
         void DrawChart(Graphics g)
         {
-            Card(g, RChart, 14f);
-            T(g, "实时曲线 · 最近 60 秒", fSection, C.TextSoft, RChart.X + 16, RChart.Y + 12);
-            string[] names = { "CPU", "温度", "风扇", "GPU" };
-            Color[] cols = { C.Blue, C.Orange, C.Violet, C.Pink };
-            if (_legendW == null)
+            Rectangle pr = ChartPlot();
+            int n = Math.Min(60, Monitor.HCount);
+            lock (Monitor.HCpu)
             {
-                _legendW = new int[4];
-                for (int i = 0; i < 4; i++) _legendW[i] = TextRenderer.MeasureText(g, names[i], fSmall, new Size(200, 20), TextFormatFlags.NoPadding).Width;
+                DrawSeries(g, pr, Monitor.HCpu, n, C.Blue);
+                DrawSeries(g, pr, Monitor.HTemp, n, C.Orange);
+                DrawSeries(g, pr, Monitor.HFan, n, C.Violet, true);
+                DrawSeries(g, pr, Monitor.HGpu, n, C.Pink);
             }
-            float lx = RChart.Right - 16;
-            for (int i = 3; i >= 0; i--)
-            {
-                int tw = _legendW[i];
-                lx -= tw;
-                T(g, names[i], fSmall, C.TextDim, lx, RChart.Y + 15);
-                lx -= 16;
-                g.DrawLine(Pn(cols[i], 2.2f), lx, RChart.Y + 24, lx + 12, RChart.Y + 24);
-                lx -= 12;
-            }
-            Rectangle pr = new Rectangle(RChart.X + 44, RChart.Y + 46, RChart.Width - 62, RChart.Height - 72);
-            Pen gp = Pn(Color.FromArgb(30, 38, 52), 1f);
-            {
-                for (int i = 0; i <= 4; i++)
-                {
-                    float yy = (float)Math.Round(pr.Y + pr.Height * i / 4f) + 0.5f;
-                    g.DrawLine(gp, pr.X, yy, pr.Right, yy);
-                    TC(g, (100 - i * 25).ToString(), fRingCap, C.TextDim, new Rectangle(RChart.X + 2, (int)yy - 10, 36, 20));
-                }
-            }
-            DrawSeries(g, pr, hCpu, C.Blue, hCount);
-            DrawSeries(g, pr, hTemp, C.Orange, hCount);
-            DrawSeries(g, pr, hFan, C.Violet, hCount);
-            DrawSeries(g, pr, hGpu, C.Pink, hCount);
-            T(g, "60 秒前", fRingCap, C.TextDim, pr.X, pr.Bottom + 5);
-            TR(g, "现在", fRingCap, C.TextDim, new Rectangle(pr.Right - 50, pr.Bottom + 2, 50, 18));
         }
-        void DrawSeries(Graphics g, Rectangle pr, double[] arr, Color col, int count)
+        void DrawSeries(Graphics g, Rectangle pr, double[] arr, int count, Color col) { DrawSeries(g, pr, arr, count, col, false); }
+        void DrawSeries(Graphics g, Rectangle pr, double[] arr, int count, Color col, bool isRpm)
         {
             if (count < 2) return;
-            int start = 60 - count;
-            PointF[] pts = new PointF[count];
-            for (int i = 0; i < count; i++)
+            int start = Monitor.HistLen - count;
+            int n = Math.Min(count, 60);
+            PointF[] pts = new PointF[n];
+            for (int i = 0; i < n; i++)
             {
-                double v = Math.Max(0, Math.Min(100, arr[start + i]));
-                float x = pr.X + (60 - count + i) * (pr.Width / 59f);
-                float y = pr.Bottom - (float)(v / 100.0) * pr.Height;
-                pts[i] = new PointF(x, y);
+                double raw = arr[start + i];
+                double v = isRpm ? (raw > 0 ? FanModel.RpmToDuty((int)raw) : 0) : raw;
+                if (v < 0) v = 0; if (v > 100) v = 100;
+                pts[i] = new PointF(pr.X + (60 - n + i) * (pr.Width / 59f), pr.Bottom - (float)(v / 100.0) * pr.Height);
             }
             g.DrawLines(Pn(col, 2f), pts);
-            PointF last = pts[pts.Length - 1];
+            PointF last = pts[n - 1];
             g.FillEllipse(Br(col), last.X - 3, last.Y - 3, 6, 6);
             g.FillEllipse(Br(C.Card), last.X - 1.2f, last.Y - 1.2f, 2.4f, 2.4f);
         }
-        void DrawHeader(Graphics g)
-        {
-            T(g, "PowerPilot", fTitle, C.Text, 26, 14);
-            if (_titleW < 0) _titleW = TextRenderer.MeasureText(g, "PowerPilot", fTitle, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
-            int tw = _titleW;
-            T(g, "性能控制台", fTitle, C.Blue, 26 + tw + 10, 14);
-            T(g, "一键切换电源模式 · 硬件状态实时监控", fTag, C.TextDim, 28, 44);
-            GraphicsPath pmin = RPath(_btnMin, 8f);
-            if (_hoverMin) g.FillPath(Br(C.CardHover), pmin);
-            g.FillRectangle(Br(_hoverMin ? C.Text : C.TextDim), _btnMin.X + 14, _btnMin.Y + 13, 11, 1.6f);
-            GraphicsPath pclose = RPath(_btnClose, 8f);
-            if (_hoverClose) g.FillPath(Br(Color.FromArgb(232, 17, 35)), pclose);
-            Pen penClose = Pn(_hoverClose ? Color.White : C.TextDim, 1.5f);
-            {
-                int cx = _btnClose.X + 19, cy = _btnClose.Y + 14;
-                g.DrawLine(penClose, cx - 5, cy - 5, cx + 5, cy + 5);
-                g.DrawLine(penClose, cx + 5, cy - 5, cx - 5, cy + 5);
-            }
-        }
         void DrawModes(Graphics g)
         {
-            T(g, "运行模式", fSection, C.TextSoft, 26, 78);
-            T(g, "点击卡片立即生效", fSmall, C.TextDim, 250, 80);
             for (int i = 0; i < 3; i++)
             {
                 ModeDef m = _modes[i];
                 Rectangle r = _modeRects[i];
                 bool active = _activeMode == i;
+                bool applying = _applying && _applyingIdx == i;
                 bool hover = _hoverMode == i;
                 Color accent = m.Accent;
                 GraphicsPath p = RPath(r, 14f);
@@ -1250,21 +1852,23 @@ namespace PowerPilot
                 Color warnCol = i == 0 ? C.Orange : (i == 1 ? C.Green : C.TextDim);
                 if (!active) warnCol = Color.FromArgb(150, warnCol);
                 T(g, (i == 0 ? "▲ " : "") + m.Warn, fCardWarn, warnCol, r.X + 68, r.Y + 98);
-                if (active)
+                Rectangle br = new Rectangle(r.Right - 66, r.Y + 14, 52, 21);
+                if (applying)
                 {
-                    Rectangle br = new Rectangle(r.Right - 66, r.Y + 14, 52, 21);
+                    g.FillPath(Br(Color.FromArgb(60, accent)), RPath(br, 10.5f));
+                    TC(g, L.T("应用中…", "Applying…"), fBadge, accent, br);
+                }
+                else if (active)
+                {
                     g.FillPath(Br(accent), RPath(br, 10.5f));
-                    TC(g, "使用中", fBadge, Color.FromArgb(18, 22, 30), br);
+                    TC(g, L.T("使用中", "Active"), fBadge, Color.FromArgb(18, 22, 30), br);
                 }
             }
-            T(g, "操作日志", fSection, C.TextSoft, 26, 718);
-            for (int i = 0; i < _logs.Count && i < 4; i++)
-                T(g, _logs[i], fLog, C.TextDim, 26, 742 + i * 18);
+            for (int i = 0; i < _logs.Count && i < 4; i++) T(g, _logs[i], fLog, C.TextDim, 26, 766 + i * 18);
         }
-        void DrawRing(Graphics g, float cx, float cy, float r, float stroke, double pct, Color col, string val, string cap)
+        void DrawRingValue(Graphics g, float cx, float cy, float r, float stroke, double pct, Color col, string val)
         {
             pct = Math.Max(0, Math.Min(100, pct));
-            g.DrawEllipse(Pn(C.Track, stroke), cx - r, cy - r, r * 2, r * 2);
             if (pct > 0.6)
             {
                 float sweep = (float)(pct / 100.0 * 360.0);
@@ -1276,72 +1880,54 @@ namespace PowerPilot
                 }
             }
             g.DrawString(val, fRingVal, Br(C.Text), new RectangleF(cx - r, cy - 2, r * 2, 26), _sfCenter);
-            TC(g, cap, fRingCap, C.TextDim, new Rectangle((int)(cx - 52), (int)(cy + r + 8), 104, 20));
         }
-        void DrawGauges(Graphics g, Metrics m, SysInfo sys)
+        void DrawGauges(Graphics g, Metrics m)
         {
-            float cy = 148f, r = 40f, stroke = 7f;
-            float cellW = 656f / 6f;
-            for (int i = 0; i < 6; i++)
-            {
-                float cx = 360f + cellW * i + cellW / 2f;
-                switch (i)
-                {
-                    case 0:
-                        DrawRing(g, cx, cy, r, stroke, _disp[0], C.Blue, Fmt(m.CpuPct, "0") + "%", "CPU 使用率");
-                        break;
-                    case 1:
-                        DrawRing(g, cx, cy, r, stroke, _disp[1], C.Violet, Fmt(m.FreqMHz / 1000.0, "0.00") + "GHz", "CPU 频率");
-                        break;
-                    case 2:
-                        {
-                            Color tc = !m.HasTemp ? C.Track : (m.TempC >= 80 ? C.Red : (m.TempC >= 65 ? C.Amber : C.Green));
-                            DrawRing(g, cx, cy, r, stroke, _disp[2], tc, m.HasTemp ? Fmt(m.TempC, "0") + "°C" : "--", "CPU 温度");
-                        }
-                        break;
-                    case 3:
-                        DrawRing(g, cx, cy, r, stroke, _disp[3], C.Green, Fmt(m.MemPct, "0") + "%", "内存占用");
-                        break;
-                    case 4:
-                        DrawRing(g, cx, cy, r, stroke, _disp[4], C.Pink, m.HasGpu ? Fmt(m.GpuPct, "0") + "%" : "--", "GPU 使用率");
-                        break;
-                    case 5:
-                        DrawRing(g, cx, cy, r, stroke, _disp[5], C.Cyan, Fmt(m.DiskPct, "0") + "%", "磁盘活动");
-                        break;
-                }
-            }
+            float cy = 148f, r = 40f, stroke = 7f, cellW = 656f / 6f;
+            Color tc = !m.HasTemp ? C.Track : (m.TempC >= 80 ? C.Red : (m.TempC >= 65 ? C.Amber : C.Green));
+            DrawRingValue(g, 360f + cellW * 0 + cellW / 2f, cy, r, stroke, _disp[0], C.Blue, Fmt(m.CpuPct, "0") + "%");
+            DrawRingValue(g, 360f + cellW * 1 + cellW / 2f, cy, r, stroke, _disp[1], C.Violet, Fmt(m.FreqMHz / 1000.0, "0.00") + "GHz");
+            DrawRingValue(g, 360f + cellW * 2 + cellW / 2f, cy, r, stroke, _disp[2], tc, m.HasTemp ? Fmt(m.TempC, "0") + "°C" : "--");
+            DrawRingValue(g, 360f + cellW * 3 + cellW / 2f, cy, r, stroke, _disp[3], C.Green, Fmt(m.MemPct, "0") + "%");
+            DrawRingValue(g, 360f + cellW * 4 + cellW / 2f, cy, r, stroke, _disp[4], C.Pink, m.HasGpu ? Fmt(m.GpuPct, "0") + "%" : "--");
+            DrawRingValue(g, 360f + cellW * 5 + cellW / 2f, cy, r, stroke, _disp[5], C.Cyan, Fmt(m.DiskPct, "0") + "%");
         }
-        void InfoRow(Graphics g, Rectangle card, int y, string label, string val)
+        void InfoRow(Graphics g, int y, string val)
         {
-            T(g, label, fBody, C.TextDim, card.X + 16, y);
-            TR(g, val, fPlc, C.Text, new Rectangle(card.X + 86, y - 3, card.Width - 102, 24));
+            TR(g, val, fPlc, C.Text, new Rectangle(RInfo.X + 86, y - 3, RInfo.Width - 102, 24));
         }
         void DrawInfo(Graphics g, Metrics m, SysInfo sys)
         {
-            Card(g, RInfo, 14f);
-            T(g, "硬件与系统", fSection, C.TextSoft, RInfo.X + 16, RInfo.Y + 13);
             int y = RInfo.Y + 46, step = 25;
             if (sys == null)
             {
-                T(g, "正在读取硬件信息…", fBody, C.TextDim, RInfo.X + 16, y);
+                T(g, L.T("正在读取硬件信息…", "Loading hardware info…"), fBody, C.TextDim, RInfo.X + 16, y);
                 return;
             }
-            string cpu = sys.Cpu + " · " + sys.Cores + "核" + sys.Threads + "线程";
+            if (Monitor.LastError != "" && !_errLogged) { _errLogged = true; Log(L.T("监控：", "Monitor: ") + Monitor.LastError); }
+            string cpu = sys.Cpu + " · " + sys.Cores + L.T("核", "C/") + sys.Threads + L.T("线程", "T");
             string bat;
-            if (!sys.HasBattery && m.BatPct < 0) bat = "无电池（台式机）";
-            else bat = (m.BatPct >= 0 ? m.BatPct + "%" : "未知") + (m.OnAc ? " · 已接通电源" : " · 电池供电") + (sys.BatteryCap != "" ? " · " + sys.BatteryCap : "");
+            if (!sys.HasBattery && m.BatPct < 0) bat = L.T("无电池（台式机）", "No battery (desktop)");
+            else
+            {
+                bat = (m.BatPct >= 0 ? m.BatPct + "%" : L.T("未知", "?")) + (m.OnAc ? (m.BatCharging ? L.T(" · 充电中", " · Charging") : L.T(" · 已接通电源", " · On AC")) : L.T(" · 电池供电", " · On battery"));
+                if (!m.OnAc && m.BatSec > 0) bat += " · " + (m.BatSec / 3600) + "h " + (m.BatSec % 3600 / 60) + "m";
+                if (sys.BatteryHealth > 0) bat += " · " + L.T("健康 ", "Health ") + sys.BatteryHealth + "%";
+                else if (sys.BatteryCap != "") bat += " · " + sys.BatteryCap;
+            }
             string net = "↓ " + Fmt(m.NetDownKB, "0.0") + " KB/s   ↑ " + Fmt(m.NetUpKB, "0.0") + " KB/s";
             ulong upSec = Native.GetTickCount64() / 1000;
-            string uptime = (upSec / 86400) + "天 " + (upSec % 86400 / 3600) + "小时 " + (upSec % 3600 / 60) + "分";
-            InfoRow(g, RInfo, y, "机型", sys.Model); y += step;
-            InfoRow(g, RInfo, y, "处理器", cpu); y += step;
-            InfoRow(g, RInfo, y, "显卡", sys.Gpu); y += step;
-            InfoRow(g, RInfo, y, "内存", Fmt(sys.RamGB, "0.0") + " GB"); y += step;
-            InfoRow(g, RInfo, y, "电池", bat); y += step;
-            InfoRow(g, RInfo, y, "屏幕", sys.Screen); y += step;
-            InfoRow(g, RInfo, y, "网络", net); y += step;
-            InfoRow(g, RInfo, y, "运行时长", uptime);
+            string uptime = (upSec / 86400) + L.T("天 ", "d ") + (upSec % 86400 / 3600) + L.T("小时 ", "h ") + (upSec % 3600 / 60) + "m";
+            InfoRow(g, y, sys.Model); y += step;
+            InfoRow(g, y, cpu); y += step;
+            InfoRow(g, y, sys.Gpu); y += step;
+            InfoRow(g, y, Fmt(sys.RamGB, "0.0") + " GB · " + Fmt(m.MemUsedGB, "0.0") + " GB " + L.T("已用", "used")); y += step;
+            InfoRow(g, y, bat); y += step;
+            InfoRow(g, y, sys.Screen); y += step;
+            InfoRow(g, y, net); y += step;
+            InfoRow(g, y, uptime);
         }
+        bool _errLogged;
         void DrawSwitch(Graphics g, int x, int y, bool on, Color accent)
         {
             Rectangle pr = new Rectangle(x, y, 44, 22);
@@ -1351,9 +1937,6 @@ namespace PowerPilot
         }
         void DrawFeatures(Graphics g, bool hasBattery)
         {
-            Card(g, RFeat, 14f);
-            T(g, "功能开关与电源参数", fSection, C.TextSoft, RFeat.X + 16, RFeat.Y + 13);
-            string[] names = { "游戏模式", "透明效果", "窗口动画" };
             bool[] states = { _gameMode, _transparency, _anim };
             int y0 = RFeat.Y + 42;
             for (int i = 0; i < 3; i++)
@@ -1362,59 +1945,46 @@ namespace PowerPilot
                 Rectangle row = new Rectangle(RFeat.X + 10, y - 4, RFeat.Width - 20, 30);
                 _togRects[i] = row;
                 if (_hoverTog == i) g.FillPath(Br(C.CardHover), RPath(row, 8f));
-                T(g, names[i], fBody, C.Text, row.X + 6, y + 2);
-                TR(g, states[i] ? "已开启" : "已关闭", fSmall, states[i] ? C.Green : C.TextDim, new Rectangle(row.Right - 112, y + 2, 56, 20));
+                TR(g, states[i] ? L.T("已开启", "On") : L.T("已关闭", "Off"), fSmall, states[i] ? C.Green : C.TextDim, new Rectangle(row.Right - 112, y + 2, 56, 20));
                 DrawSwitch(g, row.Right - 46, y, states[i], i == 1 ? C.Blue : C.Green);
             }
-            g.DrawLine(Pn(C.Border, 1f), RFeat.X + 16, y0 + 94, RFeat.Right - 16, y0 + 94);
-            int py = y0 + 102, ps = 20;
+            if (_hoverRr) g.FillPath(Br(C.CardHover), RPath(_rrRect, 8f));
+            List<int> rr = RefreshRate.Available();
+            int cur = RefreshRate.Current();
+            string rrTxt = cur > 0 ? cur + "Hz" : "--";
+            if (rr.Count > 1) rrTxt += "  ▾";
+            TR(g, rrTxt, fPlc, rr.Count > 1 ? C.Blue : C.Text, new Rectangle(RFeat.X + 150, RFeat.Y + 136, RFeat.Width - 166, 26));
             int pmin = _pm.Min < 0 ? 5 : _pm.Min, pmax = _pm.Max < 0 ? 100 : _pm.Max;
-            string boostT; Color boostC;
-            switch (_pm.Boost)
-            {
-                case 0: boostT = "已关闭"; boostC = C.TextDim; break;
-                case 1: boostT = "已启用"; boostC = C.Text; break;
-                case 2: boostT = "激进"; boostC = C.Orange; break;
-                case 3: boostT = "高效启用"; boostC = C.Text; break;
-                case 4: boostT = "高效激进"; boostC = C.Text; break;
-                default: boostT = "默认"; boostC = C.TextDim; break;
-            }
-            string coolT = _pm.Cool == 0 ? "被动（优先降频）" : (_pm.Cool == 1 ? "主动（优先风扇）" : "默认");
-            Color coolC = _pm.Cool == 1 ? C.Orange : C.Text;
-            string ovT = "平衡";
-            if (_pm.Overlay == PowerManager.OverlayPerf) ovT = "最佳性能";
-            else if (_pm.Overlay == PowerManager.OverlaySave) ovT = "最佳能效";
-            else if (!string.IsNullOrEmpty(_pm.Overlay)) ovT = "自定义";
             string minTxt = pmin + "%", maxTxt = pmax + "%";
             if (hasBattery && _pm.MinDc >= 0 && _pm.MinDc != pmin) minTxt = "AC " + pmin + "% · DC " + _pm.MinDc + "%";
             if (hasBattery && _pm.MaxDc >= 0 && _pm.MaxDc != pmax) maxTxt = "AC " + pmax + "% · DC " + _pm.MaxDc + "%";
-            ParamRow(g, py, "最小处理器状态", minTxt, pmin >= 80 ? C.Orange : C.Text); py += ps;
-            ParamRow(g, py, "最大处理器状态", maxTxt, pmax <= 70 ? C.Green : C.Text); py += ps;
-            ParamRow(g, py, "处理器加速模式", boostT, boostC); py += ps;
-            ParamRow(g, py, "系统散热方式", coolT, coolC); py += ps;
-            ParamRow(g, py, "Windows 电源模式", ovT, C.Text);
-        }
-        void ParamRow(Graphics g, int y, string label, string val, Color vc)
-        {
-            T(g, label, fSmall, C.TextDim, RFeat.X + 16, y);
-            TR(g, val, fSmall, vc, new Rectangle(RFeat.X + 150, y - 2, RFeat.Width - 166, 20));
+            TR(g, minTxt + "  ·  " + maxTxt, fSmall, pmin >= 80 ? C.Orange : C.Text, new Rectangle(RFeat.X + 150, RFeat.Y + 184, RFeat.Width - 166, 20));
+            Color boostC = _pm.Boost == 2 ? C.Orange : (_pm.Boost == 0 ? C.TextDim : C.Text);
+            Color coolC = _pm.Cool == 1 ? C.Orange : C.Text;
+            TR(g, ModeDef.BoostName(_pm.Boost) + "  ·  " + (_pm.Cool == 0 ? L.T("被动（优先降频）", "Passive") : (_pm.Cool == 1 ? L.T("主动（优先风扇）", "Active") : L.T("默认", "Default"))), fSmall, boostC, new Rectangle(RFeat.X + 150, RFeat.Y + 202, RFeat.Width - 166, 20));
+            string ovT = L.T("平衡", "Balanced");
+            if (_pm.Overlay == PowerManager.OverlayPerf) ovT = L.T("最佳性能", "Best performance");
+            else if (_pm.Overlay == PowerManager.OverlaySave) ovT = L.T("最佳能效", "Best efficiency");
+            else if (!string.IsNullOrEmpty(_pm.Overlay)) ovT = L.T("自定义", "Custom");
+            TR(g, ovT, fSmall, C.Text, new Rectangle(RFeat.X + 150, RFeat.Y + 220, RFeat.Width - 166, 20));
         }
         void DrawProcs(Graphics g, Metrics m)
         {
-            Card(g, RProc, 14f);
-            T(g, "实时资源占用  Top 5 进程", fSection, C.TextSoft, RProc.X + 16, RProc.Y + 12);
-            TR(g, "每 3 秒采样", fSmall, C.TextDim, new Rectangle(RProc.Right - 110, RProc.Y + 12, 94, 20));
             if (m.Top == null || m.Top.Count == 0)
             {
-                T(g, "采样中…", fSmall, C.TextDim, RProc.X + 16, RProc.Y + 46);
+                T(g, L.T("采样中…", "Sampling…"), fSmall, C.TextDim, RProc.X + 16, RProc.Y + 46);
+                for (int i = 0; i < 5; i++) _procRects[i] = Rectangle.Empty;
                 return;
             }
             int y = RProc.Y + 42, step = 18;
-            for (int i = 0; i < m.Top.Count && i < 5; i++)
+            for (int i = 0; i < 5; i++)
             {
+                _procRects[i] = i < m.Top.Count ? new Rectangle(RProc.X + 10, y - 4, RProc.Width - 20, step) : Rectangle.Empty;
+                if (i >= m.Top.Count) continue;
                 ProcInfo p = m.Top[i];
+                if (_hoverProc == i) g.FillPath(Br(C.CardHover), RPath(_procRects[i], 6f));
                 Color rc = i == 0 ? C.Orange : (i == 1 ? C.Amber : C.TextDim);
-                T(g, (i + 1) + "", fSmall, rc, RProc.X + 16, y);
+                T(g, (i + 1).ToString(CultureInfo.InvariantCulture), fSmall, rc, RProc.X + 16, y);
                 T(g, p.Name, fProc, C.Text, RProc.X + 36, y - 1);
                 string rt = Fmt(p.CpuPct, "0.0") + "%  ·  " + Fmt(p.MemMB, "0") + " MB";
                 TR(g, rt, fSmall, C.TextSoft, new Rectangle(RProc.Right - 220, y - 1, 204, 20));
@@ -1424,17 +1994,99 @@ namespace PowerPilot
             }
         }
     }
+    class ModeEditForm : Form
+    {
+        readonly ModeDef[] _modes;
+        readonly ComboBox _sel = new ComboBox();
+        readonly NumericUpDown _min = new NumericUpDown(), _max = new NumericUpDown();
+        readonly ComboBox _boost = new ComboBox(), _cool = new ComboBox();
+        readonly int[] _boostVals = { 0, 1, 2, 3, 4 }, _coolVals = { 0, 1 };
+        public ModeEditForm(ModeDef[] modes)
+        {
+            _modes = modes;
+            Text = L.T("自定义模式参数", "Custom mode settings");
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = C.Card; ForeColor = C.Text;
+            ClientSize = new Size(380, 272);
+            Font = new Font("Microsoft YaHei UI", 9f);
+            int y = 16;
+            Controls.Add(MakeLabel(L.T("模式", "Mode"), 20, y + 3));
+            _sel.SetBounds(140, y, 220, 24); _sel.DropDownStyle = ComboBoxStyle.DropDownList; _sel.BackColor = C.Bg; _sel.ForeColor = C.Text;
+            for (int i = 0; i < 3; i++) _sel.Items.Add(L.ModeName(i));
+            _sel.SelectedIndexChanged += delegate { LoadValues(); };
+            Controls.Add(_sel); y += 40;
+            Controls.Add(MakeLabel(L.T("最小处理器状态 (%)", "Min processor state (%)"), 20, y + 3));
+            _min.SetBounds(140, y, 100, 24); _min.Minimum = 0; _min.Maximum = 100; _min.BackColor = C.Bg; _min.ForeColor = C.Text; Controls.Add(_min); y += 36;
+            Controls.Add(MakeLabel(L.T("最大处理器状态 (%)", "Max processor state (%)"), 20, y + 3));
+            _max.SetBounds(140, y, 100, 24); _max.Minimum = 5; _max.Maximum = 100; _max.BackColor = C.Bg; _max.ForeColor = C.Text; Controls.Add(_max); y += 36;
+            Controls.Add(MakeLabel(L.T("处理器加速模式", "Processor boost"), 20, y + 3));
+            _boost.SetBounds(140, y, 220, 24); _boost.DropDownStyle = ComboBoxStyle.DropDownList; _boost.BackColor = C.Bg; _boost.ForeColor = C.Text;
+            for (int i = 0; i < _boostVals.Length; i++) _boost.Items.Add(ModeDef.BoostName(_boostVals[i]));
+            Controls.Add(_boost); y += 36;
+            Controls.Add(MakeLabel(L.T("系统散热方式", "System cooling"), 20, y + 3));
+            _cool.SetBounds(140, y, 220, 24); _cool.DropDownStyle = ComboBoxStyle.DropDownList; _cool.BackColor = C.Bg; _cool.ForeColor = C.Text;
+            for (int i = 0; i < _coolVals.Length; i++) _cool.Items.Add(ModeDef.CoolName(_coolVals[i]));
+            Controls.Add(_cool); y += 48;
+            Button reset = new Button { Text = L.T("恢复默认", "Defaults"), Bounds = new Rectangle(20, y, 90, 30), FlatStyle = FlatStyle.Flat, BackColor = C.Bg, ForeColor = C.Text };
+            reset.Click += delegate
+            {
+                int i = _sel.SelectedIndex; if (i < 0) return;
+                ModeDef d = DefaultMode(i);
+                _modes[i].Min = d.Min; _modes[i].Max = d.Max; _modes[i].Boost = d.Boost; _modes[i].Cool = d.Cool;
+                LoadValues();
+            };
+            Controls.Add(reset);
+            Button ok = new Button { Text = L.T("保存", "Save"), Bounds = new Rectangle(200, y, 76, 30), FlatStyle = FlatStyle.Flat, BackColor = C.Blue, ForeColor = Color.White };
+            ok.Click += delegate { Store(); DialogResult = DialogResult.OK; };
+            Controls.Add(ok);
+            Button cancel = new Button { Text = L.T("取消", "Cancel"), Bounds = new Rectangle(284, y, 76, 30), FlatStyle = FlatStyle.Flat, BackColor = C.Bg, ForeColor = C.Text };
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+            Controls.Add(cancel);
+            AcceptButton = ok;
+            _sel.SelectedIndex = 0;
+        }
+        static ModeDef DefaultMode(int i)
+        {
+            if (i == 0) return new ModeDef { Min = 100, Max = 100, Boost = 2, Cool = 1 };
+            if (i == 1) return new ModeDef { Min = 5, Max = 100, Boost = 1, Cool = 0 };
+            return new ModeDef { Min = 5, Max = 55, Boost = 0, Cool = 0 };
+        }
+        Label MakeLabel(string s, int x, int y)
+        {
+            Label l = new Label { Text = s, Bounds = new Rectangle(x, y, 118, 20), ForeColor = C.TextSoft };
+            return l;
+        }
+        void LoadValues()
+        {
+            int i = _sel.SelectedIndex; if (i < 0) return;
+            ModeDef m = _modes[i];
+            _min.Value = Math.Max(_min.Minimum, Math.Min(_min.Maximum, m.Min));
+            _max.Value = Math.Max(_max.Minimum, Math.Min(_max.Maximum, m.Max));
+            _boost.SelectedIndex = Math.Max(0, Array.IndexOf(_boostVals, m.Boost));
+            _cool.SelectedIndex = Math.Max(0, Array.IndexOf(_coolVals, m.Cool));
+        }
+        void Store()
+        {
+            int i = _sel.SelectedIndex; if (i < 0) return;
+            ModeDef m = _modes[i];
+            m.Min = (int)_min.Value; m.Max = (int)_max.Value;
+            if (m.Min > m.Max) m.Min = m.Max;
+            m.Boost = _boostVals[Math.Max(0, _boost.SelectedIndex)];
+            m.Cool = _coolVals[Math.Max(0, _cool.SelectedIndex)];
+        }
+    }
     static class Program
     {
         [STAThread]
         static void Main(string[] args)
         {
             try { Native.SetProcessDPIAware(); } catch { }
-            if (args != null && args.Length > 0 && args[0] == "--selftest")
-            {
-                RunSelfTest();
-                return;
-            }
+            bool selftest = false, minimized = false;
+            if (args != null) foreach (string a in args) { if (a == "--selftest") selftest = true; if (a == "--minimized") minimized = true; }
+            if (selftest) { RunSelfTest(); return; }
             bool createdNew;
             Mutex mutex = new Mutex(true, "PowerPilot_SingleInstance_312zhang", out createdNew);
             if (!createdNew)
@@ -1459,7 +2111,7 @@ namespace PowerPilot
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                Application.Run(new MainForm(minimized));
             }
             finally { try { mutex.ReleaseMutex(); } catch { } mutex.Dispose(); }
         }
@@ -1475,31 +2127,41 @@ namespace PowerPilot
                 PowerManager pm = new PowerManager(); pm.Refresh();
                 SysInfo s = SysInfo.Load();
                 StringBuilder sb = new StringBuilder();
-                sb.AppendLine("== Metrics ==");
-                sb.AppendLine("CpuPct=" + m.CpuPct.ToString("0.0"));
-                sb.AppendLine("FreqMHz=" + m.FreqMHz.ToString("0"));
-                sb.AppendLine("TempC=" + (m.HasTemp ? m.TempC.ToString("0.0") : "N/A"));
-                sb.AppendLine("MemPct=" + m.MemPct + " Used=" + m.MemUsedGB.ToString("0.0") + "GB Total=" + m.MemTotalGB.ToString("0.0") + "GB");
-                sb.AppendLine("GpuPct=" + (m.HasGpu ? m.GpuPct.ToString("0.0") : "N/A"));
-                sb.AppendLine("DiskPct=" + m.DiskPct.ToString("0.0"));
-                sb.AppendLine("NetDownKB=" + m.NetDownKB.ToString("0.0") + " NetUpKB=" + m.NetUpKB.ToString("0.0"));
-                sb.AppendLine("BatPct=" + m.BatPct + " OnAc=" + m.OnAc);
+                sb.AppendLine("== Monitor ==");
+                sb.AppendLine("PdhInitError='" + mon.InitError + "' LastError='" + Monitor.LastError + "'");
+                sb.AppendLine("CpuPct=" + m.CpuPct.ToString("0.0", CultureInfo.InvariantCulture));
+                sb.AppendLine("FreqMHz=" + m.FreqMHz.ToString("0", CultureInfo.InvariantCulture));
+                sb.AppendLine("TempC=" + (m.HasTemp ? m.TempC.ToString("0.0", CultureInfo.InvariantCulture) : "N/A"));
+                sb.AppendLine("MemPct=" + m.MemPct + " Used=" + m.MemUsedGB.ToString("0.0", CultureInfo.InvariantCulture) + "GB Total=" + m.MemTotalGB.ToString("0.0", CultureInfo.InvariantCulture) + "GB");
+                sb.AppendLine("GpuPct=" + (m.HasGpu ? m.GpuPct.ToString("0.0", CultureInfo.InvariantCulture) : "N/A"));
+                sb.AppendLine("DiskPct=" + m.DiskPct.ToString("0.0", CultureInfo.InvariantCulture));
+                sb.AppendLine("NetDownKB=" + m.NetDownKB.ToString("0.0", CultureInfo.InvariantCulture) + " NetUpKB=" + m.NetUpKB.ToString("0.0", CultureInfo.InvariantCulture));
+                sb.AppendLine("BatPct=" + m.BatPct + " OnAc=" + m.OnAc + " Charging=" + m.BatCharging + " BatSec=" + m.BatSec);
                 sb.AppendLine("FanRealSource='" + m.FanRpmSource + "' FanRpmReal=" + m.FanRpmReal);
                 sb.AppendLine("TopProcs=" + m.Top.Count);
-                foreach (ProcInfo p in m.Top) sb.AppendLine("   " + p.Name + "  " + p.CpuPct.ToString("0.0") + "%  " + p.MemMB.ToString("0") + "MB");
-                sb.AppendLine("== Power ==");
+                foreach (ProcInfo p in m.Top) sb.AppendLine("   " + p.Name + "  " + p.CpuPct.ToString("0.0", CultureInfo.InvariantCulture) + "%  " + p.MemMB.ToString("0", CultureInfo.InvariantCulture) + "MB  pids=" + p.Pids.Count);
+                sb.AppendLine("History=" + Monitor.HCount + " samples");
+                sb.AppendLine("== Power (powrprof API) ==");
                 sb.AppendLine("Scheme=" + pm.ActiveScheme);
                 sb.AppendLine("Min=" + pm.Min + " Max=" + pm.Max + " Boost=" + pm.Boost + " Cool=" + pm.Cool + " Overlay='" + pm.Overlay + "'");
                 sb.AppendLine("MinDc=" + pm.MinDc + " MaxDc=" + pm.MaxDc + " BoostDc=" + pm.BoostDc + " CoolDc=" + pm.CoolDc);
+                ModeDef cur = new ModeDef { Min = Math.Max(5, pm.Min < 0 ? 5 : pm.Min), Max = pm.Max < 0 ? 100 : pm.Max, Boost = pm.Boost < 0 ? 1 : pm.Boost, Cool = pm.Cool < 0 ? 0 : pm.Cool, Overlay = pm.Overlay, Accent = C.Blue };
+                Stopwatch sw = Stopwatch.StartNew();
+                string err = pm.Apply(cur);
+                sw.Stop();
+                sb.AppendLine("ApplySameMode ms=" + sw.ElapsedMilliseconds + " err='" + err + "' OverlayApplied=" + pm.OverlayApplied);
+                sb.AppendLine("== Display ==");
+                sb.AppendLine("RefreshCurrent=" + RefreshRate.Current() + " Available=" + string.Join(",", RefreshRate.Available().ConvertAll(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()));
+                sb.AppendLine("BrightnessSupported=" + Brightness.Supported() + " Value=" + Brightness.Get());
                 sb.AppendLine("== FanModel(estimates) ==");
                 double fd = FanModel.TargetDuty(m.HasTemp ? m.TempC : 0, m.HasTemp, m.CpuPct, pm.Cool, 1);
-                sb.AppendLine("Duty=" + fd.ToString("0.0") + "% Rpm=" + FanModel.Rpm(fd) + " State=" + FanModel.StateName(fd));
+                sb.AppendLine("Duty=" + fd.ToString("0.0", CultureInfo.InvariantCulture) + "% Rpm=" + FanModel.Rpm(fd) + " State=" + FanModel.StateName(fd));
                 sb.AppendLine("== SysInfo ==");
                 sb.AppendLine("Model=" + s.Model);
                 sb.AppendLine("Cpu=" + s.Cpu + " Cores=" + s.Cores + " Threads=" + s.Threads + " MaxMHz=" + s.MaxClockMHz);
                 sb.AppendLine("Gpu=" + s.Gpu);
                 sb.AppendLine("Screen=" + s.Screen);
-                sb.AppendLine("BatteryCap=" + s.BatteryCap + " RamGB=" + s.RamGB.ToString("0.0") + " HasBattery=" + s.HasBattery);
+                sb.AppendLine("BatteryCap=" + s.BatteryCap + " Health=" + s.BatteryHealth + "% RamGB=" + s.RamGB.ToString("0.0", CultureInfo.InvariantCulture) + " HasBattery=" + s.HasBattery);
                 mon.Stop();
                 File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
             }
