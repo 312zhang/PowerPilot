@@ -16,7 +16,6 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 namespace PowerPilot
 {
-    #region 原生 API
     static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -54,8 +53,6 @@ namespace PowerPilot
         [DllImport("pdh.dll")] public static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint fmt, out uint size, out uint count, IntPtr buf);
         [DllImport("pdh.dll")] public static extern uint PdhCloseQuery(IntPtr query);
     }
-    #endregion
-    #region 配色
     static class C
     {
         public static readonly Color Bg = Color.FromArgb(14, 17, 23);
@@ -76,8 +73,6 @@ namespace PowerPilot
         public static readonly Color Red = Color.FromArgb(255, 92, 92);
         public static readonly Color Amber = Color.FromArgb(255, 180, 84);
     }
-    #endregion
-    #region PDH 封装
     class PdhSet : IDisposable
     {
         IntPtr _q;
@@ -128,8 +123,6 @@ namespace PowerPilot
         }
         public void Dispose() { if (_q != IntPtr.Zero) { Native.PdhCloseQuery(_q); _q = IntPtr.Zero; } }
     }
-    #endregion
-    #region 数据模型
     class ProcInfo { public string Name; public double CpuPct; public double MemMB; }
     class Metrics
     {
@@ -268,8 +261,6 @@ namespace PowerPilot
             return "";
         }
     }
-    #endregion
-    #region 电源管理
     class PowerManager
     {
         public const string SubProc = "54533251-82be-4824-96c1-47b60b740d00";
@@ -357,8 +348,6 @@ namespace PowerPilot
             return true;
         }
     }
-    #endregion
-    #region 真实风扇转速探测（可选数据源，台式机/部分笔记本可用）
     static class FanReader
     {
         public const string SrcLibre = "LibreHardwareMonitor";
@@ -379,12 +368,18 @@ namespace PowerPilot
             if (src == SrcWmiFan) return ReadWin32Fan();
             return -1;
         }
+        static readonly Dictionary<string, ManagementScope> _scopes = new Dictionary<string, ManagementScope>();
         static int ReadFromNs(string ns, string query)
         {
             try
             {
-                ManagementScope scope = new ManagementScope("\\\\.\\" + ns);
-                scope.Connect();
+                ManagementScope scope;
+                if (!_scopes.TryGetValue(ns, out scope) || scope == null)
+                {
+                    scope = new ManagementScope("\\\\.\\" + ns);
+                    scope.Connect();
+                    _scopes[ns] = scope;
+                }
                 using (ManagementObjectSearcher se = new ManagementObjectSearcher(scope, new ObjectQuery(query)))
                 {
                     int best = 0;
@@ -421,8 +416,6 @@ namespace PowerPilot
             catch { return -1; }
         }
     }
-    #endregion
-    #region 实时监控线程
     class Monitor
     {
         public static volatile Metrics Current = new Metrics();
@@ -436,6 +429,8 @@ namespace PowerPilot
         int _tick;
         string _fanSrc = "";
         int _realRpm = -1;
+        int _fanRound;
+        static readonly string[] SkipProcs = { "Idle", "System", "Registry", "Memory Compression", "Secure System", "smss", "csrss", "wininit" };
         public Monitor()
         {
             _pdh.Add("cpu", @"\Processor(_Total)\% Processor Time");
@@ -552,6 +547,10 @@ namespace PowerPilot
             int cores = Environment.ProcessorCount;
             foreach (Process p in ps)
             {
+                string pname = "";
+                bool skip = false;
+                try { pname = p.ProcessName; skip = Array.IndexOf(SkipProcs, pname) >= 0; } catch { skip = true; }
+                if (skip) { try { p.Dispose(); } catch { } continue; }
                 try
                 {
                     TimeSpan ct = p.TotalProcessorTime;
@@ -563,7 +562,7 @@ namespace PowerPilot
                         double d = (ct - old).TotalMilliseconds;
                         if (d > 0) pct = d / (totalMs * cores) * 100;
                     }
-                    list.Add(new ProcInfo { Name = p.ProcessName, CpuPct = pct, MemMB = p.WorkingSet64 / 1048576.0 });
+                    list.Add(new ProcInfo { Name = pname, CpuPct = pct, MemMB = p.WorkingSet64 / 1048576.0 });
                 }
                 catch { }
                 finally { try { p.Dispose(); } catch { } }
@@ -575,11 +574,13 @@ namespace PowerPilot
                 top.Add(new ProcInfo { Name = g.Key, CpuPct = g.Sum(x => x.CpuPct), MemMB = g.Sum(x => x.MemMB) });
             }
             _top = top;
-            if (!string.IsNullOrEmpty(_fanSrc)) { try { _realRpm = FanReader.Read(_fanSrc); } catch { } }
+            if (!string.IsNullOrEmpty(_fanSrc))
+            {
+                _fanRound++;
+                if ((_fanRound & 1) == 1) { try { _realRpm = FanReader.Read(_fanSrc); } catch { } }
+            }
         }
     }
-    #endregion
-    #region 风扇估算模型与动画控件
     static class FanModel
     {
         public static double TargetDuty(double tempC, bool hasTemp, double cpuPct, int cooling, int modeIdx)
@@ -625,7 +626,7 @@ namespace PowerPilot
             TabStop = false;
             _t = new System.Windows.Forms.Timer();
             _t.Interval = 120;
-            _t.Tick += delegate { if (Duty >= 3) { _angle += 1.4 + Duty * 0.11; if (_angle >= 360) _angle -= 360; Invalidate(); } };
+            _t.Tick += delegate { Form pf = Parent as Form; if (Duty >= 3 && Visible && pf != null && pf.WindowState != FormWindowState.Minimized) { _angle += 1.4 + Duty * 0.11; if (_angle >= 360) _angle -= 360; Invalidate(); } };
             _t.Start();
         }
         protected override void OnPaint(PaintEventArgs e)
@@ -667,8 +668,6 @@ namespace PowerPilot
         }
         protected override void Dispose(bool disposing) { if (disposing) _t.Dispose(); base.Dispose(disposing); }
     }
-    #endregion
-    #region 主窗体
     class MainForm : Form
     {
         Monitor _mon;
@@ -702,6 +701,42 @@ namespace PowerPilot
         Bitmap _back;
         Font fTitle, fTag, fSection, fCardTitle, fIcon, fCardBody, fCardWarn, fRingVal, fRingCap, fBody, fSmall, fLog, fBadge, fPlc, fProc, fFanState, fFanNote;
         FontFamily _ff;
+        readonly Dictionary<int, SolidBrush> _brCache = new Dictionary<int, SolidBrush>();
+        readonly Dictionary<long, Pen> _pnCache = new Dictionary<long, Pen>();
+        readonly Dictionary<string, GraphicsPath> _pathCache = new Dictionary<string, GraphicsPath>();
+        readonly double[] _target = new double[6];
+        readonly PointF[] _ptsBuf = new PointF[60];
+        readonly StringFormat _sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        LinearGradientBrush _gradBrush;
+        Graphics _backG;
+        int _titleW = -1;
+        int[] _legendW;
+        SolidBrush Br(Color c)
+        {
+            int k = c.ToArgb(); SolidBrush b;
+            if (!_brCache.TryGetValue(k, out b)) { b = new SolidBrush(c); _brCache[k] = b; }
+            return b;
+        }
+        Pen Pn(Color c, float w)
+        {
+            long k = ((long)c.ToArgb() << 16) | (long)(w * 10);
+            Pen p;
+            if (!_pnCache.TryGetValue(k, out p))
+            {
+                p = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                _pnCache[k] = p;
+            }
+            return p;
+        }
+        GraphicsPath RPath(RectangleF r, float rad)
+        {
+            string k = r.X + "," + r.Y + "," + r.Width + "," + r.Height + "," + rad;
+            GraphicsPath p;
+            if (_pathCache.TryGetValue(k, out p)) return p;
+            p = Round(r, rad);
+            if (_pathCache.Count < 96) _pathCache[k] = p;
+            return p;
+        }
         public MainForm()
         {
             AutoScaleMode = AutoScaleMode.None;
@@ -776,7 +811,7 @@ namespace PowerPilot
             Array.Copy(hFan, 1, hFan, 0, 59); hFan[59] = dispDuty;
             Array.Copy(hGpu, 1, hGpu, 0, 59); hGpu[59] = Math.Max(0, Math.Min(100, m.GpuPct));
             if (hCount < 60) hCount++;
-            Invalidate();
+            if (WindowState != FormWindowState.Minimized) Invalidate();
         }
         void BuildModes()
         {
@@ -910,7 +945,18 @@ namespace PowerPilot
         }
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            try { _timer.Stop(); _mon.Stop(); if (_back != null) { _back.Dispose(); _back = null; } } catch { }
+            try
+            {
+                _timer.Stop(); _mon.Stop();
+                if (_backG != null) { _backG.Dispose(); _backG = null; }
+                if (_back != null) { _back.Dispose(); _back = null; }
+                foreach (SolidBrush b in _brCache.Values) b.Dispose(); _brCache.Clear();
+                foreach (Pen p in _pnCache.Values) p.Dispose(); _pnCache.Clear();
+                foreach (GraphicsPath gp in _pathCache.Values) gp.Dispose(); _pathCache.Clear();
+                if (_gradBrush != null) { _gradBrush.Dispose(); _gradBrush = null; }
+                if (_sfCenter != null) { _sfCenter.Dispose(); }
+            }
+            catch { }
             base.OnFormClosed(e);
         }
         static GraphicsPath Round(RectangleF r, float rad)
@@ -946,18 +992,17 @@ namespace PowerPilot
         }
         void Card(Graphics g, Rectangle r, float rad)
         {
-            using (GraphicsPath p = Round(r, rad))
-            {
-                using (SolidBrush b = new SolidBrush(C.Card)) g.FillPath(b, p);
-                using (Pen pen = new Pen(C.Border, 1f)) g.DrawPath(pen, p);
-            }
+            GraphicsPath p = RPath(r, rad);
+            g.FillPath(Br(C.Card), p);
+            g.DrawPath(Pn(C.Border, 1f), p);
         }
         static string Fmt(double v, string fmt) { return v.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture); }
         protected override void OnPaint(PaintEventArgs e)
         {
             if (_scale >= 0.999f) { Render(e.Graphics); return; }
             if (_back == null) _back = new Bitmap(W, H);
-            using (Graphics bg = Graphics.FromImage(_back)) Render(bg);
+            if (_backG == null) _backG = Graphics.FromImage(_back);
+            Render(_backG);
             Graphics g = e.Graphics;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -969,11 +1014,11 @@ namespace PowerPilot
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(C.Bg);
-            using (LinearGradientBrush lg = new LinearGradientBrush(new Rectangle(0, 0, W, 150), Color.FromArgb(26, 33, 47), C.Bg, 90f))
-                g.FillRectangle(lg, 0, 0, W, 150);
+            if (_gradBrush == null) _gradBrush = new LinearGradientBrush(new Rectangle(0, 0, W, 150), Color.FromArgb(26, 33, 47), C.Bg, 90f);
+            g.FillRectangle(_gradBrush, 0, 0, W, 150);
             Metrics m = Monitor.Current;
             SysInfo sys = _sys;
-            double[] target = new double[6];
+            double[] target = _target;
             target[0] = m.CpuPct;
             target[1] = sys != null && sys.MaxClockMHz > 0 ? Math.Min(100.0, m.FreqMHz / sys.MaxClockMHz * 100.0) : 0;
             target[2] = m.HasTemp ? Math.Max(0, Math.Min(100.0, m.TempC)) : 0;
@@ -1003,8 +1048,7 @@ namespace PowerPilot
             double duty = real ? FanModel.RpmToDuty(m.FanRpmReal) : _fanDuty;
             Color sc = FanModel.StateColor(duty);
             Rectangle bg = new Rectangle(RFan.Right - 58, RFan.Y + 12, 42, 19);
-            using (GraphicsPath p = Round(bg, 9.5f))
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(44, real ? C.Green : C.Amber))) g.FillPath(b, p);
+            g.FillPath(Br(Color.FromArgb(44, real ? C.Green : C.Amber)), RPath(bg, 9.5f));
             TC(g, real ? "实测" : "估算", fBadge, real ? C.Green : C.Amber, bg);
             int tx = RFan.X + 98;
             T(g, FanModel.StateName(duty), fFanState, sc, tx, RFan.Y + 42);
@@ -1012,14 +1056,13 @@ namespace PowerPilot
             T(g, rpmTxt, fBody, C.Text, tx, RFan.Y + 70);
             T(g, "相对风量  " + duty.ToString("0") + "%", fSmall, C.TextDim, tx, RFan.Y + 92);
             Rectangle bar = new Rectangle(tx, RFan.Y + 115, 196, 6);
-            using (GraphicsPath p = Round(bar, 3f))
-            using (SolidBrush b = new SolidBrush(C.Track)) g.FillPath(b, p);
+            g.FillPath(Br(C.Track), RPath(bar, 3f));
             if (duty > 1)
             {
                 int bw = Math.Max(6, (int)(bar.Width * duty / 100.0));
                 Rectangle fill = new Rectangle(bar.X, bar.Y, bw, bar.Height);
                 using (GraphicsPath p = Round(fill, 3f))
-                using (SolidBrush b = new SolidBrush(sc)) g.FillPath(b, p);
+                    g.FillPath(Br(sc), p);
             }
             string foot;
             if (real)
@@ -1041,18 +1084,23 @@ namespace PowerPilot
             T(g, "实时曲线 · 最近 60 秒", fSection, C.TextSoft, RChart.X + 16, RChart.Y + 12);
             string[] names = { "CPU", "温度", "风扇", "GPU" };
             Color[] cols = { C.Blue, C.Orange, C.Violet, C.Pink };
+            if (_legendW == null)
+            {
+                _legendW = new int[4];
+                for (int i = 0; i < 4; i++) _legendW[i] = TextRenderer.MeasureText(g, names[i], fSmall, new Size(200, 20), TextFormatFlags.NoPadding).Width;
+            }
             float lx = RChart.Right - 16;
             for (int i = 3; i >= 0; i--)
             {
-                int tw = TextRenderer.MeasureText(g, names[i], fSmall, new Size(200, 20), TextFormatFlags.NoPadding).Width;
+                int tw = _legendW[i];
                 lx -= tw;
                 T(g, names[i], fSmall, C.TextDim, lx, RChart.Y + 15);
                 lx -= 16;
-                using (Pen pen = new Pen(cols[i], 2.2f)) { pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; g.DrawLine(pen, lx, RChart.Y + 24, lx + 12, RChart.Y + 24); }
+                g.DrawLine(Pn(cols[i], 2.2f), lx, RChart.Y + 24, lx + 12, RChart.Y + 24);
                 lx -= 12;
             }
             Rectangle pr = new Rectangle(RChart.X + 44, RChart.Y + 46, RChart.Width - 62, RChart.Height - 72);
-            using (Pen gp = new Pen(Color.FromArgb(30, 38, 52), 1f))
+            Pen gp = Pn(Color.FromArgb(30, 38, 52), 1f);
             {
                 for (int i = 0; i <= 4; i++)
                 {
@@ -1072,7 +1120,7 @@ namespace PowerPilot
         {
             if (count < 2) return;
             int start = 60 - count;
-            PointF[] pts = new PointF[count];
+            PointF[] pts = _ptsBuf;   // 复用缓冲区，避免每帧分配
             for (int i = 0; i < count; i++)
             {
                 double v = Math.Max(0, Math.Min(100, arr[start + i]));
@@ -1080,33 +1128,28 @@ namespace PowerPilot
                 float y = pr.Bottom - (float)(v / 100.0) * pr.Height;
                 pts[i] = new PointF(x, y);
             }
-            using (Pen pen = new Pen(col, 2f)) { pen.LineJoin = LineJoin.Round; g.DrawLines(pen, pts); }
+            g.DrawLines(Pn(col, 2f), pts);
             PointF last = pts[pts.Length - 1];
-            using (SolidBrush b = new SolidBrush(col)) g.FillEllipse(b, last.X - 3, last.Y - 3, 6, 6);
-            using (SolidBrush b = new SolidBrush(C.Card)) g.FillEllipse(b, last.X - 1.2f, last.Y - 1.2f, 2.4f, 2.4f);
+            g.FillEllipse(Br(col), last.X - 3, last.Y - 3, 6, 6);
+            g.FillEllipse(Br(C.Card), last.X - 1.2f, last.Y - 1.2f, 2.4f, 2.4f);
         }
         void DrawHeader(Graphics g)
         {
             T(g, "PowerPilot", fTitle, C.Text, 26, 14);
-            int tw = TextRenderer.MeasureText(g, "PowerPilot", fTitle, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+            if (_titleW < 0) _titleW = TextRenderer.MeasureText(g, "PowerPilot", fTitle, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+            int tw = _titleW;
             T(g, "性能控制台", fTitle, C.Blue, 26 + tw + 10, 14);
             T(g, "一键切换电源模式 · 硬件状态实时监控", fTag, C.TextDim, 28, 44);
-            using (GraphicsPath p = Round(_btnMin, 8f))
-            {
-                if (_hoverMin) using (SolidBrush b = new SolidBrush(C.CardHover)) g.FillPath(b, p);
-            }
-            using (Pen pen = new Pen(_hoverMin ? C.Text : C.TextDim, 1.5f))
-            using (SolidBrush b = new SolidBrush(_hoverMin ? C.Text : C.TextDim))
-                g.FillRectangle(b, _btnMin.X + 14, _btnMin.Y + 13, 11, 1.6f);
-            using (GraphicsPath p = Round(_btnClose, 8f))
-            {
-                if (_hoverClose) using (SolidBrush b = new SolidBrush(Color.FromArgb(232, 17, 35))) g.FillPath(b, p);
-            }
-            using (Pen pen = new Pen(_hoverClose ? Color.White : C.TextDim, 1.5f))
+            GraphicsPath pmin = RPath(_btnMin, 8f);
+            if (_hoverMin) g.FillPath(Br(C.CardHover), pmin);
+            g.FillRectangle(Br(_hoverMin ? C.Text : C.TextDim), _btnMin.X + 14, _btnMin.Y + 13, 11, 1.6f);
+            GraphicsPath pclose = RPath(_btnClose, 8f);
+            if (_hoverClose) g.FillPath(Br(Color.FromArgb(232, 17, 35)), pclose);
+            Pen penClose = Pn(_hoverClose ? Color.White : C.TextDim, 1.5f);
             {
                 int cx = _btnClose.X + 19, cy = _btnClose.Y + 14;
-                g.DrawLine(pen, cx - 5, cy - 5, cx + 5, cy + 5);
-                g.DrawLine(pen, cx + 5, cy - 5, cx - 5, cy + 5);
+                g.DrawLine(penClose, cx - 5, cy - 5, cx + 5, cy + 5);
+                g.DrawLine(penClose, cx + 5, cy - 5, cx - 5, cy + 5);
             }
         }
         void DrawModes(Graphics g)
@@ -1120,19 +1163,13 @@ namespace PowerPilot
                 bool active = _activeMode == i;
                 bool hover = _hoverMode == i;
                 Color accent = m.Accent;
-                using (GraphicsPath p = Round(r, 14f))
-                {
-                    Color fill = active ? Mix(C.Card, accent, 0.13) : (hover ? C.CardHover : C.Card);
-                    using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
-                    using (Pen pen = new Pen(active ? accent : (hover ? C.BorderLight : C.Border), active ? 1.8f : 1f)) g.DrawPath(pen, p);
-                }
-                if (active && _hoverMode == i) { }
+                GraphicsPath p = RPath(r, 14f);
+                Color fill = active ? Mix(C.Card, accent, 0.13) : (hover ? C.CardHover : C.Card);
+                g.FillPath(Br(fill), p);
+                g.DrawPath(Pn(active ? accent : (hover ? C.BorderLight : C.Border), active ? 1.8f : 1f), p);
                 int ix = r.X + 36, iy = r.Y + 44;
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(active ? 60 : 34, accent)))
-                    g.FillEllipse(b, ix - 20, iy - 20, 40, 40);
-                using (SolidBrush b = new SolidBrush(accent))
-                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString(m.Icon, fIcon, b, new RectangleF(ix - 20, iy - 21, 40, 40), sf);
+                g.FillEllipse(Br(Color.FromArgb(active ? 60 : 34, accent)), ix - 20, iy - 20, 40, 40);
+                g.DrawString(m.Icon, fIcon, Br(accent), new RectangleF(ix - 20, iy - 21, 40, 40), _sfCenter);
                 T(g, m.Name, fCardTitle, active ? C.Text : C.TextSoft, r.X + 68, r.Y + 17);
                 T(g, m.LineA, fCardBody, C.TextDim, r.X + 68, r.Y + 50);
                 T(g, m.LineB, fCardBody, C.TextDim, r.X + 68, r.Y + 70);
@@ -1142,8 +1179,7 @@ namespace PowerPilot
                 if (active)
                 {
                     Rectangle br = new Rectangle(r.Right - 66, r.Y + 14, 52, 21);
-                    using (GraphicsPath bp = Round(br, 10.5f))
-                    using (SolidBrush b = new SolidBrush(accent)) g.FillPath(b, bp);
+                    g.FillPath(Br(accent), RPath(br, 10.5f));
                     TC(g, "使用中", fBadge, Color.FromArgb(18, 22, 30), br);
                 }
             }
@@ -1154,11 +1190,7 @@ namespace PowerPilot
         void DrawRing(Graphics g, float cx, float cy, float r, float stroke, double pct, Color col, string val, string cap)
         {
             pct = Math.Max(0, Math.Min(100, pct));
-            using (Pen bgp = new Pen(C.Track, stroke))
-            {
-                bgp.StartCap = LineCap.Round; bgp.EndCap = LineCap.Round;
-                g.DrawEllipse(bgp, cx - r, cy - r, r * 2, r * 2);
-            }
+            g.DrawEllipse(Pn(C.Track, stroke), cx - r, cy - r, r * 2, r * 2);
             if (pct > 0.6)
             {
                 float sweep = (float)(pct / 100.0 * 360.0);
@@ -1166,12 +1198,10 @@ namespace PowerPilot
                 using (GraphicsPath path = new GraphicsPath())
                 {
                     path.AddArc(cx - r, cy - r, r * 2, r * 2, -90, sweep);
-                    using (Pen fg = new Pen(col, stroke)) { fg.StartCap = LineCap.Round; fg.EndCap = LineCap.Round; g.DrawPath(fg, path); }
+                    g.DrawPath(Pn(col, stroke), path);
                 }
             }
-            using (SolidBrush b = new SolidBrush(C.Text))
-            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(val, fRingVal, b, new RectangleF(cx - r, cy - 2, r * 2, 26), sf);
+            g.DrawString(val, fRingVal, Br(C.Text), new RectangleF(cx - r, cy - 2, r * 2, 26), _sfCenter);
             TC(g, cap, fRingCap, C.TextDim, new Rectangle((int)(cx - 52), (int)(cy + r + 8), 104, 20));
         }
         void DrawGauges(Graphics g, Metrics m, SysInfo sys)
@@ -1241,11 +1271,9 @@ namespace PowerPilot
         void DrawSwitch(Graphics g, int x, int y, bool on, Color accent)
         {
             Rectangle pr = new Rectangle(x, y, 44, 22);
-            using (GraphicsPath p = Round(pr, 11f))
-            using (SolidBrush b = new SolidBrush(on ? accent : Color.FromArgb(44, 54, 70))) g.FillPath(b, p);
+            g.FillPath(Br(on ? accent : Color.FromArgb(44, 54, 70)), RPath(pr, 11f));
             int kx = on ? x + 44 - 17 : x + 6;
-            using (SolidBrush b = new SolidBrush(on ? Color.White : Color.FromArgb(150, 163, 183)))
-                g.FillEllipse(b, kx, y + 4, 14, 14);
+            g.FillEllipse(Br(on ? Color.White : Color.FromArgb(150, 163, 183)), kx, y + 4, 14, 14);
         }
         void DrawFeatures(Graphics g)
         {
@@ -1259,16 +1287,12 @@ namespace PowerPilot
                 int y = y0 + i * 30;
                 Rectangle row = new Rectangle(RFeat.X + 10, y - 4, RFeat.Width - 20, 30);
                 _togRects[i] = row;
-                if (_hoverTog == i)
-                {
-                    using (GraphicsPath p = Round(row, 8f))
-                    using (SolidBrush b = new SolidBrush(C.CardHover)) g.FillPath(b, p);
-                }
+                if (_hoverTog == i) g.FillPath(Br(C.CardHover), RPath(row, 8f));
                 T(g, names[i], fBody, C.Text, row.X + 6, y + 2);
                 TR(g, states[i] ? "已开启" : "已关闭", fSmall, states[i] ? C.Green : C.TextDim, new Rectangle(row.Right - 112, y + 2, 56, 20));
                 DrawSwitch(g, row.Right - 46, y, states[i], i == 1 ? C.Blue : C.Green);
             }
-            using (Pen pen = new Pen(C.Border, 1f)) g.DrawLine(pen, RFeat.X + 16, y0 + 94, RFeat.Right - 16, y0 + 94);
+            g.DrawLine(Pn(C.Border, 1f), RFeat.X + 16, y0 + 94, RFeat.Right - 16, y0 + 94);
             int py = y0 + 102, ps = 20;
             int pmin = _pm.Min < 0 ? 5 : _pm.Min, pmax = _pm.Max < 0 ? 100 : _pm.Max;
             string boostT; Color boostC;
@@ -1318,12 +1342,11 @@ namespace PowerPilot
                 string rt = Fmt(p.CpuPct, "0.0") + "%  ·  " + Fmt(p.MemMB, "0") + " MB";
                 TR(g, rt, fSmall, C.TextSoft, new Rectangle(RProc.Right - 220, y - 1, 204, 20));
                 float barW = 200f * (float)Math.Min(1.0, p.CpuPct / 100.0);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(70, C.Blue))) g.FillRectangle(b, RProc.X + 36, y + 16, barW, 1.5f);
+                if (barW > 0.5f) g.FillRectangle(Br(Color.FromArgb(70, C.Blue)), RProc.X + 36, y + 16, barW, 1.5f);
                 y += step;
             }
         }
     }
-    #endregion
     static class Program
     {
         [STAThread]
