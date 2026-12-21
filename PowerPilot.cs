@@ -41,6 +41,8 @@ namespace PowerPilot
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessageTimeout(IntPtr hWnd, int Msg, IntPtr wParam, string lParam, int flags, int timeout, out IntPtr result);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
         [StructLayout(LayoutKind.Sequential)]
         public struct PDH_VAL { public uint CStatus; public uint pad; public double d; }
@@ -129,7 +131,7 @@ namespace PowerPilot
         public double CpuPct, FreqMHz, TempC, MemPct, MemUsedGB, MemTotalGB, GpuPct, DiskPct, NetDownKB, NetUpKB;
         public int BatPct; public bool OnAc;
         public bool HasTemp, HasGpu;
-        public int FanRpmReal = -1;       // >0 表示读到真实转速（Win32_Fan / LibreHardwareMonitor / OpenHardwareMonitor）
+        public int FanRpmReal = -1;
         public string FanRpmSource = "";
         public List<ProcInfo> Top = new List<ProcInfo>();
     }
@@ -137,7 +139,7 @@ namespace PowerPilot
     {
         public string Name, Icon, LineA, LineB, Warn;
         public int Min, Max, Boost, Cool;
-        public string Overlay;          // null/"" = 平衡
+        public string Overlay;
         public Color Accent;
     }
     class SysInfo
@@ -272,7 +274,10 @@ namespace PowerPilot
         public const string OverlaySave = "961cc777-2547-4f9d-8174-7d86181b8a7a";
         public string ActiveScheme = "";
         public int Min = -1, Max = -1, Boost = -1, Cool = -1;
+        public int MinDc = -1, MaxDc = -1, BoostDc = -1, CoolDc = -1;
         public string Overlay = "";
+        public bool OverlayApplied = true;
+        static readonly string PowerCfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "powercfg.exe");
         public static string Run(string file, string args)
         {
             try
@@ -293,10 +298,11 @@ namespace PowerPilot
         }
         public void Refresh()
         {
-            string o = Run("powercfg.exe", "/getactivescheme");
+            string o = Run(PowerCfg, "/getactivescheme");
             Match mm = Regex.Match(o, @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
             ActiveScheme = mm.Success ? mm.Value : "";
             Min = ReadReg(GuidMin); Max = ReadReg(GuidMax); Boost = ReadReg(GuidBoost); Cool = ReadReg(GuidCool);
+            MinDc = ReadRegDc(GuidMin); MaxDc = ReadRegDc(GuidMax); BoostDc = ReadRegDc(GuidBoost); CoolDc = ReadRegDc(GuidCool);
             try
             {
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes"))
@@ -312,13 +318,21 @@ namespace PowerPilot
         }
         int ReadReg(string settingGuid)
         {
+            return ReadRegValue(settingGuid, "ACSettingIndex");
+        }
+        int ReadRegDc(string settingGuid)
+        {
+            return ReadRegValue(settingGuid, "DCSettingIndex");
+        }
+        int ReadRegValue(string settingGuid, string valueName)
+        {
             try
             {
                 string path = @"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\" + ActiveScheme + @"\" + SubProc + @"\" + settingGuid;
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(path))
                 {
                     if (k == null) return -1;
-                    object v = k.GetValue("ACSettingIndex");
+                    object v = k.GetValue(valueName);
                     if (v == null) return -1;
                     return Convert.ToInt32(v);
                 }
@@ -327,23 +341,30 @@ namespace PowerPilot
         }
         public bool Apply(ModeDef m)
         {
-            Run("powercfg.exe", "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMin + " " + m.Min);
-            Run("powercfg.exe", "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMax + " " + m.Max);
-            Run("powercfg.exe", "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidBoost + " " + m.Boost);
-            Run("powercfg.exe", "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidCool + " " + m.Cool);
-            Run("powercfg.exe", "/setactive SCHEME_CURRENT");
+            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMin + " " + m.Min);
+            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMin + " " + m.Min);
+            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMax + " " + m.Max);
+            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidMax + " " + m.Max);
+            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidBoost + " " + m.Boost);
+            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidBoost + " " + m.Boost);
+            Run(PowerCfg, "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidCool + " " + m.Cool);
+            Run(PowerCfg, "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR " + GuidCool + " " + m.Cool);
+            Run(PowerCfg, "/setactive SCHEME_CURRENT");
+            bool overlayOk = true;
             try
             {
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", true))
                 {
-                    if (k != null)
+                    if (k == null) overlayOk = false;
+                    else
                     {
                         if (string.IsNullOrEmpty(m.Overlay)) k.DeleteValue("ActiveOverlayScheme", false);
                         else k.SetValue("ActiveOverlayScheme", m.Overlay, RegistryValueKind.String);
                     }
                 }
             }
-            catch { }
+            catch { overlayOk = false; }
+            OverlayApplied = overlayOk;
             Refresh();
             return true;
         }
@@ -453,7 +474,7 @@ namespace PowerPilot
                 _nics = l.ToArray();
             }
             catch { }
-            try { _fanSrc = FanReader.Detect(); } catch { _fanSrc = ""; }
+            ThreadPool.QueueUserWorkItem(delegate { try { _fanSrc = FanReader.Detect(); } catch { _fanSrc = ""; } });
             _pdh.Collect();
             _th = new Thread(Loop);
             _th.IsBackground = true;
@@ -470,6 +491,17 @@ namespace PowerPilot
             }
         }
         static double Clamp(double v, double a, double b) { return v < a ? a : (v > b ? b : v); }
+        static double TempToC(double raw)
+        {
+            if (raw <= 0 || double.IsNaN(raw) || double.IsInfinity(raw)) return double.NaN;
+            double c;
+            if (raw > 2000) c = raw / 10.0 - 273.15;
+            else if (raw > 1000) c = raw / 10.0;
+            else if (raw > 100) c = raw - 273.15;
+            else c = raw;
+            if (c < -20 || c > 150) return double.NaN;
+            return c;
+        }
         void Sample()
         {
             _pdh.Collect();
@@ -481,13 +513,14 @@ namespace PowerPilot
             double[] ta = _pdh.GetArray("temp");
             double mx = double.MinValue;
             foreach (double t in ta) if (t > mx) mx = t;
-            if (ta.Length > 0 && mx > 100) { m.TempC = mx - 273.15; m.HasTemp = true; }
+            double tc = TempToC(mx);
+            if (!double.IsNaN(tc)) { m.TempC = tc; m.HasTemp = true; }
             double[] ga = _pdh.GetArray("gpu");
             if (ga.Length > 0)
             {
-                double sum = 0;
-                foreach (double g0 in ga) if (g0 > 0) sum += g0;
-                m.GpuPct = Clamp(sum, 0, 100); m.HasGpu = true;
+                double gmax = 0;
+                foreach (double g0 in ga) if (g0 > gmax) gmax = g0;
+                m.GpuPct = Clamp(gmax, 0, 100); m.HasGpu = true;
             }
             try
             {
@@ -516,7 +549,7 @@ namespace PowerPilot
                 long rx = 0, tx = 0;
                 foreach (NetworkInterface n in _nics)
                 {
-                    try { IPv4InterfaceStatistics st = n.GetIPv4Statistics(); rx += st.BytesReceived; tx += st.BytesSent; } catch { }
+                    try { IPInterfaceStatistics st = n.GetIPStatistics(); rx += st.BytesReceived; tx += st.BytesSent; } catch { }
                 }
                 DateTime now = DateTime.UtcNow;
                 if (_lastNet != DateTime.MinValue)
@@ -681,15 +714,16 @@ namespace PowerPilot
         Rectangle _btnMin, _btnClose;
         int _hoverMode = -1, _hoverTog = -1;
         bool _hoverMin, _hoverClose;
+        bool _applying;
         readonly List<string> _logs = new List<string>();
         bool _gameMode = true, _transparency = true, _anim = true;
         double[] _disp = new double[6];
         bool _dispInit;
         string _fam = "Microsoft YaHei UI";
         const int W = 1040, H = 840;
-        Rectangle RLeft = new Rectangle(24, 102, 312, 136);       // per card offset later
-        Rectangle RFan = new Rectangle(24, 546, 312, 162);         // 风扇与散热
-        Rectangle RChart = new Rectangle(360, 244, 656, 172);      // 实时曲线
+        Rectangle RLeft = new Rectangle(24, 102, 312, 136);
+        Rectangle RFan = new Rectangle(24, 546, 312, 162);
+        Rectangle RChart = new Rectangle(360, 244, 656, 172);
         Rectangle RInfo = new Rectangle(360, 426, 322, 250);
         Rectangle RFeat = new Rectangle(694, 426, 322, 250);
         Rectangle RProc = new Rectangle(360, 686, 656, 134);
@@ -705,7 +739,6 @@ namespace PowerPilot
         readonly Dictionary<long, Pen> _pnCache = new Dictionary<long, Pen>();
         readonly Dictionary<string, GraphicsPath> _pathCache = new Dictionary<string, GraphicsPath>();
         readonly double[] _target = new double[6];
-        readonly PointF[] _ptsBuf = new PointF[60];
         readonly StringFormat _sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         LinearGradientBrush _gradBrush;
         Graphics _backG;
@@ -745,11 +778,31 @@ namespace PowerPilot
             try
             {
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                float sc = Math.Min(1f, Math.Min((wa.Width - 16f) / W, (wa.Height - 16f) / H));
+                float sysDpi = 96f;
+                try
+                {
+                    using (RegistryKey dk = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop\WindowMetrics"))
+                    {
+                        if (dk != null)
+                        {
+                            object v = dk.GetValue("AppliedDPI");
+                            float d;
+                            if (v != null && float.TryParse(v.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) && d >= 96f && d <= 480f) sysDpi = d;
+                        }
+                    }
+                }
+                catch { }
+                float want = sysDpi / 96f;
+                if (want < 1f) want = 1f;
+                if (want > 2f) want = 2f;
+                float sc = want;
+                float fit = Math.Min((wa.Width - 16f) / W, (wa.Height - 16f) / H);
+                if (fit < sc) sc = fit;
                 string env = Environment.GetEnvironmentVariable("POWERPILOT_SCALE");
                 float ev;
-                if (!string.IsNullOrEmpty(env) && float.TryParse(env, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ev) && ev >= 0.5f && ev <= 1.2f) sc = ev;
+                if (!string.IsNullOrEmpty(env) && float.TryParse(env, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ev) && ev >= 0.5f && ev <= 2f) sc = ev;
                 if (sc < 0.5f) sc = 0.5f;
+                if (sc > 2f) sc = 2f;
                 _scale = sc;
             }
             catch { _scale = 1f; }
@@ -822,6 +875,8 @@ namespace PowerPilot
         }
         int ClassifyMode()
         {
+            if (_pm.Overlay == PowerManager.OverlayPerf) return 0;
+            if (_pm.Overlay == PowerManager.OverlaySave) return 2;
             if (_pm.Min >= 80) return 0;
             if (_pm.Max > 0 && _pm.Max <= 70) return 2;
             return 1;
@@ -931,17 +986,35 @@ namespace PowerPilot
         }
         void ApplyMode(int idx)
         {
-            try
+            if (_applying) return;
+            _applying = true;
+            ModeDef m = _modes[idx];
+            Log("正在切换 " + m.Name + " …");
+            Invalidate();
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                Cursor = Cursors.WaitCursor;
-                ModeDef m = _modes[idx];
-                _pm.Apply(m);
-                _activeMode = ClassifyMode();
-                if (_activeMode != idx) _activeMode = idx;
-                Log("切换为 " + m.Name);
-            }
-            catch (Exception ex) { Log("切换失败：" + ex.Message); }
-            finally { Cursor = Cursors.Default; Invalidate(); }
+                string err = "";
+                bool ok = false;
+                try { _pm.Apply(m); ok = true; }
+                catch (Exception ex) { err = ex.Message; }
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        _applying = false;
+                        if (ok)
+                        {
+                            _activeMode = idx;
+                            string extra = "";
+                            if (!string.IsNullOrEmpty(m.Overlay) && !_pm.OverlayApplied) extra = "（叠加层需管理员）";
+                            Log("切换为 " + m.Name + extra);
+                        }
+                        else Log("切换失败：" + err);
+                        Invalidate();
+                    }));
+                }
+                catch { _applying = false; }
+            });
         }
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
@@ -955,6 +1028,7 @@ namespace PowerPilot
                 foreach (GraphicsPath gp in _pathCache.Values) gp.Dispose(); _pathCache.Clear();
                 if (_gradBrush != null) { _gradBrush.Dispose(); _gradBrush = null; }
                 if (_sfCenter != null) { _sfCenter.Dispose(); }
+                foreach (Font f in new Font[] { fTitle, fTag, fSection, fCardTitle, fIcon, fCardBody, fCardWarn, fRingVal, fRingCap, fBody, fSmall, fLog, fBadge, fPlc, fProc, fFanState, fFanNote }) if (f != null) f.Dispose();
             }
             catch { }
             base.OnFormClosed(e);
@@ -999,7 +1073,7 @@ namespace PowerPilot
         static string Fmt(double v, string fmt) { return v.ToString(fmt, System.Globalization.CultureInfo.InvariantCulture); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (_scale >= 0.999f) { Render(e.Graphics); return; }
+            if (_scale >= 0.999f && _scale <= 1.001f) { Render(e.Graphics); return; }
             if (_back == null) _back = new Bitmap(W, H);
             if (_backG == null) _backG = Graphics.FromImage(_back);
             Render(_backG);
@@ -1037,7 +1111,7 @@ namespace PowerPilot
             DrawGauges(g, m, sys);
             DrawChart(g);
             DrawInfo(g, m, sys);
-            DrawFeatures(g);
+            DrawFeatures(g, sys != null && sys.HasBattery);
             DrawProcs(g, m);
         }
         void DrawFanCard(Graphics g, Metrics m)
@@ -1120,7 +1194,7 @@ namespace PowerPilot
         {
             if (count < 2) return;
             int start = 60 - count;
-            PointF[] pts = _ptsBuf;   // 复用缓冲区，避免每帧分配
+            PointF[] pts = new PointF[count];
             for (int i = 0; i < count; i++)
             {
                 double v = Math.Max(0, Math.Min(100, arr[start + i]));
@@ -1275,7 +1349,7 @@ namespace PowerPilot
             int kx = on ? x + 44 - 17 : x + 6;
             g.FillEllipse(Br(on ? Color.White : Color.FromArgb(150, 163, 183)), kx, y + 4, 14, 14);
         }
-        void DrawFeatures(Graphics g)
+        void DrawFeatures(Graphics g, bool hasBattery)
         {
             Card(g, RFeat, 14f);
             T(g, "功能开关与电源参数", fSection, C.TextSoft, RFeat.X + 16, RFeat.Y + 13);
@@ -1311,8 +1385,11 @@ namespace PowerPilot
             if (_pm.Overlay == PowerManager.OverlayPerf) ovT = "最佳性能";
             else if (_pm.Overlay == PowerManager.OverlaySave) ovT = "最佳能效";
             else if (!string.IsNullOrEmpty(_pm.Overlay)) ovT = "自定义";
-            ParamRow(g, py, "最小处理器状态", pmin + "%", pmin >= 80 ? C.Orange : C.Text); py += ps;
-            ParamRow(g, py, "最大处理器状态", pmax + "%", pmax <= 70 ? C.Green : C.Text); py += ps;
+            string minTxt = pmin + "%", maxTxt = pmax + "%";
+            if (hasBattery && _pm.MinDc >= 0 && _pm.MinDc != pmin) minTxt = "AC " + pmin + "% · DC " + _pm.MinDc + "%";
+            if (hasBattery && _pm.MaxDc >= 0 && _pm.MaxDc != pmax) maxTxt = "AC " + pmax + "% · DC " + _pm.MaxDc + "%";
+            ParamRow(g, py, "最小处理器状态", minTxt, pmin >= 80 ? C.Orange : C.Text); py += ps;
+            ParamRow(g, py, "最大处理器状态", maxTxt, pmax <= 70 ? C.Green : C.Text); py += ps;
             ParamRow(g, py, "处理器加速模式", boostT, boostC); py += ps;
             ParamRow(g, py, "系统散热方式", coolT, coolC); py += ps;
             ParamRow(g, py, "Windows 电源模式", ovT, C.Text);
@@ -1358,9 +1435,33 @@ namespace PowerPilot
                 RunSelfTest();
                 return;
             }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            bool createdNew;
+            Mutex mutex = new Mutex(true, "PowerPilot_SingleInstance_312zhang", out createdNew);
+            if (!createdNew)
+            {
+                try
+                {
+                    Process cur = Process.GetCurrentProcess();
+                    foreach (Process p in Process.GetProcessesByName(cur.ProcessName))
+                    {
+                        if (p.Id != cur.Id && p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            Native.ShowWindow(p.MainWindowHandle, 9);
+                            Native.SetForegroundWindow(p.MainWindowHandle);
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                return;
+            }
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm());
+            }
+            finally { try { mutex.ReleaseMutex(); } catch { } mutex.Dispose(); }
         }
         static void RunSelfTest()
         {
@@ -1389,6 +1490,7 @@ namespace PowerPilot
                 sb.AppendLine("== Power ==");
                 sb.AppendLine("Scheme=" + pm.ActiveScheme);
                 sb.AppendLine("Min=" + pm.Min + " Max=" + pm.Max + " Boost=" + pm.Boost + " Cool=" + pm.Cool + " Overlay='" + pm.Overlay + "'");
+                sb.AppendLine("MinDc=" + pm.MinDc + " MaxDc=" + pm.MaxDc + " BoostDc=" + pm.BoostDc + " CoolDc=" + pm.CoolDc);
                 sb.AppendLine("== FanModel(estimates) ==");
                 double fd = FanModel.TargetDuty(m.HasTemp ? m.TempC : 0, m.HasTemp, m.CpuPct, pm.Cool, 1);
                 sb.AppendLine("Duty=" + fd.ToString("0.0") + "% Rpm=" + FanModel.Rpm(fd) + " State=" + FanModel.StateName(fd));
