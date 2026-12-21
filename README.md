@@ -1,6 +1,6 @@
 # PowerPilot 性能控制台
 
-轻量、零外部依赖的 Windows 性能控制台：**笔记本 / 台式机通用**，单文件 exe（约 62 KB，C# 5 + .NET Framework 4.x WinForms，系统自带运行库，无需安装任何东西）。
+轻量、零外部依赖的 Windows 性能控制台：**笔记本 / 台式机通用**，单文件 exe（约 71 KB，C# 5 + .NET Framework 4.x WinForms，系统自带运行库，无需安装任何东西）。
 
 ![界面预览](docs/preview.svg)
 
@@ -23,7 +23,7 @@
 - **功能开关**（点击行切换，即时写注册表）：游戏模式、透明效果（立即广播生效）、窗口动画
 - **电源参数只读状态**：最小/最大处理器状态、处理器加速模式、系统散热方式、Windows 电源模式
 - **实时资源占用 Top 5 进程**（每 3 秒采样，按进程名合并）
-- **小屏自适应**：设计尺寸 1040×840；当屏幕工作区放不下时自动等比缩放（可用环境变量 `POWERPILOT_SCALE=0.75` 强制指定 0.5~1.2 的缩放比）
+- **高 DPI + 小屏自适应**：按系统缩放比例（`AppliedDPI`）放大界面，4K/200% 下不再偏小；屏幕工作区放不下时自动等比收窄（可用环境变量 `POWERPILOT_SCALE` 强制指定 0.5~2 的缩放比）
 - **操作日志**与**自检模式**：`PowerPilot.exe --selftest` 会在同目录生成 `selftest.txt`
 - **低资源占用优化**（v2.1）：
   - GDI+ 绘图资源全缓存（画刷 / 画笔 / 圆角路径 / 顶部渐变），60 秒曲线复用采样缓冲，标题与图例宽度只测量一次
@@ -32,10 +32,24 @@
 
   > 实测（Ryzen 7 8745HS / 1920×1200，界面每秒刷新 + 风扇动画）：待机单核 CPU 占用由约 **5.7%** 降至约 **2.4%**（约 16 线程中的 0.15%），工作集内存约 75 MB。
 
+- **v2.2 修复与加固**（按代码审查 13 处不足逐条处理）：
+  - **P0 渲染回归**：60 秒曲线改为按需精确长度数组，修复 `count<60` 时曲线末尾连斜线到左上角的残留点问题
+  - **电源 AC/DC**：三档模式同时写 `setacvalueindex` + `setdcvalueindex`（笔记本电池供电下同样生效）；界面有电池且 AC/DC 不一致时显示 “AC x% · DC y%”
+  - **切换不再卡 UI**：模式切换改为线程池异步（6 个 `powercfg` 进程串行执行不再阻塞界面）
+  - **启动提速**：风扇转速源探测移到后台线程，不再阻塞窗体首显
+  - **GPU 读数修正**：多 GPU 引擎取最大值，避免求和虚高
+  - **温度单位稳健**：自动识别开尔文 / 0.1K / 0.1°C / 摄氏并校验合理区间
+  - **模式判定一致**：`ClassifyMode` 结合 Windows 叠加层判断，切换后直接锁定目标模式
+  - **单实例**：重复启动会激活已有窗口，而不是开第二个进程
+  - **网络统计完整**：改用 `GetIPStatistics()` 覆盖 IPv6
+  - **资源释放**：关闭窗口时统一释放全部 GDI+ 字体 / 画刷 / 画笔 / 路径 / 渐变
+  - **诊断与提示**：叠加层写入失败时日志明确提示“需管理员”，不再静默报成功
+  - **高 DPI**：按 `AppliedDPI` 缩放界面，修复 4K/200% 下窗口偏小
+
 ## 运行
 
 1. 直接运行 `PowerPilot.exe`（如使用源码仓库，可先执行 `build.bat` 编译）
-2. 无需管理员权限；仅“Windows 电源叠加层”一项在非管理员下会静默跳过，其余功能正常
+2. 无需管理员权限；仅“Windows 电源叠加层”一项在非管理员下会提示“需管理员”，其余功能正常
 
 ## 笔记本 / 台式机通用设计
 
@@ -66,14 +80,14 @@
 | 指标 | 来源 |
 |---|---|
 | CPU 使用率 / 频率 / 磁盘 | 原生 PDH：`Processor / Processor Information / PhysicalDisk` |
-| 温度 | PDH `Thermal Zone Information(*)\Temperature`（ACPI 热区，开尔文转摄氏） |
-| GPU 使用率 | PDH `GPU Engine(*)\Utilization Percentage`（多实例求和） |
+| 温度 | PDH `Thermal Zone Information(*)\Temperature`（单位启发式：开尔文 / 0.1K / 0.1°C / 摄氏自动识别，并校验 -20~150°C） |
+| GPU 使用率 | PDH `GPU Engine(*)\Utilization Percentage`（多引擎取最大值，避免求和虚高） |
 | 内存 | `GlobalMemoryStatusEx` |
 | 电池 / 电源 | `GetSystemPowerStatus` + `Win32_Battery` + `BatteryFullChargedCapacity` |
-| 网络 | `NetworkInterface.GetIPv4Statistics()` |
+| 网络 | `NetworkInterface.GetIPStatistics()`（IPv4 + IPv6 合并统计） |
 | 进程占用 | 每 3 秒采样 `Process.TotalProcessorTime` / `WorkingSet64` |
 | 风扇转速 | `Win32_Fan` → LibreHardwareMonitor → OpenHardwareMonitor → 温度估算模型 |
-| 电源参数 | `powercfg` + 注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes` |
+| 电源参数 | `powercfg` + 注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes`（AC 与 DC 的 Min/Max/加速/散热均读写） |
 
 > 所有 PDH 计数器均使用 `PdhAddEnglishCounter`，在中文等非英文系统上也能正常工作。
 
